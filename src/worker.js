@@ -1,0 +1,193 @@
+// Fast Market worker: public store pages, the order endpoint, the merchant bot
+// webhook, and the static pieces (logo, preview image, QR engine).
+import { getShop, publicShops } from './db.js';
+import logoDataUri from './logo.js';
+import ogDataUri from './og.js';
+import { handleUpdate } from './bot.js';
+import { pageKnown, renderInfoPage } from './pages.js';
+import { handleContact } from './contact.js';
+import { handleOrder } from './orders.js';
+import { serveImage } from './images.js';
+import { renderLanding, renderNotFound } from './landing.js';
+import { renderShop } from './shop.js';
+import { renderQrPage } from './qrpage.js';
+import qrJs from './qrcodejs.js';
+import { siteBase } from './telegram.js';
+
+// Sitekey and ad unit keys are configuration, not code: set them as worker variables
+// (TURNSTILE_SITEKEY, AD_MOBILE_KEY, AD_DESKTOP_KEY). See README.
+const HTML = { 'content-type': 'text/html; charset=utf-8' };
+
+const SEC_BASE = {
+  'x-content-type-options': 'nosniff',
+  'referrer-policy': 'strict-origin-when-cross-origin',
+  'strict-transport-security': 'max-age=31536000',
+  'permissions-policy': 'camera=(), microphone=(), geolocation=(), payment=(), usb=()'
+};
+const CSP_PAGE = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+// Shop pages also load the Adsterra banner (free shops only). The ad host is allowed
+// here; frame-src https: because the ad iframe's own host can vary per creative.
+const CSP_TURNSTILE = CSP_PAGE
+  .replace("script-src 'self' 'unsafe-inline'", "script-src 'self' 'unsafe-inline' https://challenges.cloudflare.com https://bauval.org")
+  .replace("connect-src 'self'", "connect-src 'self' https://challenges.cloudflare.com https://bauval.org") + '; frame-src https://challenges.cloudflare.com https:';
+
+// Constant-time comparison for the webhook secret.
+function sameSecret(a, b) {
+  if (a.length !== b.length) return false;
+  let d = 0;
+  for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return d === 0;
+}
+
+function withSecurityHeaders(res, path) {
+  const h = new Headers(res.headers);
+  for (const k in SEC_BASE) h.set(k, SEC_BASE[k]);
+  const ct = h.get('content-type') || '';
+  if (ct.startsWith('text/html')) {
+    const needsTurnstile = path === '/contact' || path.startsWith('/s/') || path === '/demo';
+    h.set('content-security-policy', needsTurnstile ? CSP_TURNSTILE : CSP_PAGE);
+    h.set('x-frame-options', 'DENY');
+  }
+  return new Response(res.body, { status: res.status, statusText: res.statusText, headers: h });
+}
+
+// Short edge cache for public pages: absorbs floods and keeps edits visible within seconds.
+async function cachedPage(ctx, url, ttl, produce) {
+  const cache = caches.default;
+  const key = new Request(url.origin + url.pathname + '?fm1', { method: 'GET' });
+  const hit = await cache.match(key);
+  if (hit) return hit;
+  const res = await produce();
+  const copy = new Response(res.clone().body, res);
+  copy.headers.set('cache-control', 'public, max-age=0, s-maxage=' + ttl);
+  ctx.waitUntil(cache.put(key, copy));
+  return res;
+}
+
+export default {
+  async fetch(request, env, ctx) {
+    const path = new URL(request.url).pathname;
+    let res;
+    try {
+      res = await route(request, env, ctx);
+    } catch (e) {
+      res = new Response('internal error', { status: 500, headers: { 'content-type': 'text/plain; charset=utf-8' } });
+    }
+    return withSecurityHeaders(res, path);
+  }
+};
+
+async function route(request, env, ctx) {
+  const url = new URL(request.url);
+  const path = url.pathname;
+  const base = siteBase(env);
+
+  if (path === '/telegram/webhook' && request.method === 'POST') {
+    if (!env.TELEGRAM_SECRET_TOKEN || !sameSecret(request.headers.get('X-Telegram-Bot-Api-Secret-Token') || '', String(env.TELEGRAM_SECRET_TOKEN))) {
+      return new Response('forbidden', { status: 403 });
+    }
+    let update;
+    try { update = await request.json(); } catch (e) { return new Response('bad request', { status: 400 }); }
+    ctx.waitUntil(handleUpdate(env, update));
+    return new Response('ok');
+  }
+
+  if (path === '/api/order' && request.method === 'POST') {
+    const r = await handleOrder(env, request);
+    r.headers.set('x-robots-tag', 'noindex');
+    r.headers.set('cache-control', 'no-store');
+    return r;
+  }
+
+  if (path === '/api/contact' && request.method === 'POST') {
+    const r = await handleContact(env, request);
+    r.headers.set('x-robots-tag', 'noindex');
+    r.headers.set('cache-control', 'no-store');
+    return r;
+  }
+
+  if (path === '/qr.js') {
+    return new Response(qrJs, { headers: { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'public, max-age=86400' } });
+  }
+
+  if (path === '/logo.png') {
+    const bytes = Uint8Array.from(atob(logoDataUri.split(',')[1]), ch => ch.charCodeAt(0));
+    return new Response(bytes, { headers: { 'content-type': 'image/png', 'cache-control': 'public, max-age=86400' } });
+  }
+
+  if (path === '/og.png') {
+    const bytes = Uint8Array.from(atob(ogDataUri.split(',')[1]), ch => ch.charCodeAt(0));
+    return new Response(bytes, { headers: { 'content-type': 'image/png', 'cache-control': 'public, max-age=86400' } });
+  }
+
+  const imgMatch = path.match(/^\/img\/(p|logo)\/(\d+)$/);
+  if (imgMatch) return serveImage(env, ctx, request, imgMatch[1], Number(imgMatch[2]));
+
+  if (path === '/robots.txt') {
+    return new Response('User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /qr/\n\nSitemap: ' + base + '/sitemap.xml\n', { headers: { 'content-type': 'text/plain; charset=utf-8' } });
+  }
+
+  if (path === '/sitemap.xml') {
+    return cachedPage(ctx, url, 60, async () => {
+      const shops = await publicShops(env.DB, 500);
+      const urls = ['<url><loc>' + base + '/</loc></url>']
+        .concat(['about', 'privacy', 'terms', 'contact'].map(x => '<url><loc>' + base + '/' + x + '</loc></url>'))
+        .concat(shops.map(s => '<url><loc>' + base + '/s/' + s.slug + '</loc></url>'));
+      return new Response('<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' + urls.join('') + '</urlset>', { headers: { 'content-type': 'application/xml; charset=utf-8' } });
+    });
+  }
+
+  if (path === '/' || path === '') {
+    return cachedPage(ctx, url, 60, async () => {
+      const shops = await publicShops(env.DB, 60);
+      return new Response(renderLanding(url.origin, shops, env.BOT_USERNAME || 'fest_marketbot'), { headers: HTML });
+    });
+  }
+
+  if (path === '/demo') {
+    return new Response(renderShop(demoShop(), url.origin, { demo: true }), { headers: { ...HTML, 'x-robots-tag': 'noindex' } });
+  }
+
+  if (pageKnown(path)) {
+    return cachedPage(ctx, url, 60, async () => new Response(renderInfoPage(path, url.origin, env.TURNSTILE_SITEKEY || ''), { headers: HTML }));
+  }
+
+  const qrMatch = path.match(/^\/qr\/([a-z0-9-]+)\/?$/);
+  if (qrMatch) {
+    const shop = await getShop(env.DB, qrMatch[1]);
+    if (!shop) return new Response(renderNotFound(url.origin), { status: 404, headers: HTML });
+    return new Response(renderQrPage(shop.shop, base + '/s/' + shop.shop.slug), { headers: { ...HTML, 'x-robots-tag': 'noindex' } });
+  }
+
+  const shopMatch = path.match(/^\/s\/([a-z0-9-]+)\/?$/);
+  if (shopMatch) {
+    return cachedPage(ctx, url, 10, async () => {
+      const data = await getShop(env.DB, shopMatch[1]);
+      if (!data || !data.products.length) return new Response(renderNotFound(url.origin), { status: 404, headers: HTML });
+      return new Response(renderShop(data, url.origin, {
+        sitekey: env.TURNSTILE_SITEKEY || '',
+        adMobile: env.AD_MOBILE_KEY || '',
+        adDesktop: env.AD_DESKTOP_KEY || ''
+      }), { headers: HTML });
+    });
+  }
+
+  return new Response(renderNotFound(url.origin), { status: 404, headers: HTML });
+}
+
+// Sample store for /demo: no database rows, no orders sent anywhere.
+function demoShop() {
+  return {
+    shop: { id: 0, slug: 'demo', name: 'بقالة النور', tagline: 'خضروات وفواكه طازجة يوميا · توصيل داخل المدينة', currency: 'ج.م', logo_file_id: null },
+    products: [
+      { id: 1, name: 'طماطم (كيلو)', price: 25, image_file_id: null, emoji: '🍅' },
+      { id: 2, name: 'خيار (كيلو)', price: 20, image_file_id: null, emoji: '🥒' },
+      { id: 3, name: 'بطاطس (كيلو)', price: 18, image_file_id: null, emoji: '🥔' },
+      { id: 4, name: 'زيت عباد الشمس (1 لتر)', price: 95, image_file_id: null, emoji: '🫒' },
+      { id: 5, name: 'أرز مصري (كيلو)', price: 38, image_file_id: null, emoji: '🍚' },
+      { id: 6, name: 'بيض (طبق 30)', price: 165, image_file_id: null, emoji: '🥚' },
+      { id: 7, name: 'لبن (1 لتر)', price: 42, image_file_id: null, emoji: '🥛' },
+      { id: 8, name: 'جبنة بيضاء (نصف كيلو)', price: 75, image_file_id: null, emoji: '🧀' }
+    ]
+  };
+}

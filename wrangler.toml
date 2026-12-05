@@ -1,0 +1,28 @@
+# Fast Market - Cloudflare Worker
+# Modules stay separate files (no bundling) so the code stays readable in the dashboard editor.
+name = "fast-market"
+main = "src/worker.js"
+compatibility_date = "2025-09-01"
+no_bundle = true
+minify = false
+workers_dev = true
+
+[[rules]]
+type = "ESModule"
+globs = ["**/*.js"]
+fallthrough = true
+
+# Create the database with: npx wrangler d1 create fast-market
+# then paste the id it prints here.
+[[d1_databases]]
+binding = "DB"
+database_name = "fast-market"
+database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+
+[vars]
+# Public configuration. Secrets are not kept here: see README.
+SITE_BASE = "https://fast-market.example.workers.dev"
+BOT_USERNAME = "your_bot_username"
+TURNSTILE_SITEKEY = ""
+AD_MOBILE_KEY = ""
+AD_DESKTOP_KEY = ""
