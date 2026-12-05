@@ -16,7 +16,9 @@ function escHtml(s) {
 }
 
 async function turnstileOk(env, token, ip) {
-  if (!env.TURNSTILE_SECRET || !token) return false;
+  // No secret configured means the captcha is off for this deployment.
+  if (!env.TURNSTILE_SECRET) return true;
+  if (!token) return false;
   try {
     const form = new FormData();
     form.append('secret', env.TURNSTILE_SECRET);

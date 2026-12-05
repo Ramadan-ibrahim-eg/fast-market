@@ -80,7 +80,7 @@ A shop's page shows a small ad slot and a "created by Fast Market" line while th
    | --- | --- |
    | `SITE_BASE` | Public origin of the worker, no trailing slash |
    | `BOT_USERNAME` | Bot username, without the `@` |
-   | `TURNSTILE_SITEKEY` | Turnstile sitekey (public). Leave empty to disable the captcha |
+   | `TURNSTILE_SITEKEY` | Turnstile sitekey (public). Empty means no captcha widget, so leave `TURNSTILE_SECRET` unset too |
    | `AD_MOBILE_KEY`, `AD_DESKTOP_KEY` | Ad unit keys (public). Leave empty for no ad slot at all |
 
 5. Set the secrets, which are never written in the repository:
