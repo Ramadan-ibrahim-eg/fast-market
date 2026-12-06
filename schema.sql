@@ -10,6 +10,7 @@ CREATE TABLE IF NOT EXISTS shops (
   currency TEXT DEFAULT 'ج.م',
   telegram_user_id TEXT,
   listed INTEGER DEFAULT 1,
+  demo INTEGER DEFAULT 0,
   paid INTEGER DEFAULT 0,
   orders_token TEXT,
   created_at TEXT NOT NULL

@@ -83,8 +83,10 @@ export async function handleOrder(env, request) {
   if (address.length < 5) return out({ error: 'invalid' }, 400);
   if (!items.length) return out({ error: 'invalid' }, 400);
 
-  const shop = await env.DB.prepare('SELECT id, slug, name, currency, telegram_user_id, listed FROM shops WHERE slug = ?').bind(slug).first();
-  if (!shop || !shop.listed || !shop.telegram_user_id) return out({ error: 'closed' }, 400);
+  const shop = await env.DB.prepare('SELECT id, slug, name, currency, telegram_user_id, listed, demo FROM shops WHERE slug = ?').bind(slug).first();
+  if (!shop || !shop.listed) return out({ error: 'closed' }, 400);
+  // A demo shop has no manager: it never needs a Telegram account to take an order.
+  if (!shop.demo && !shop.telegram_user_id) return out({ error: 'closed' }, 400);
 
   const { results: products } = await env.DB.prepare('SELECT id, name, price FROM products WHERE shop_id = ? AND active = 1').bind(shop.id).all();
   const byId = new Map(products.map(p => [p.id, p]));
@@ -108,6 +110,10 @@ export async function handleOrder(env, request) {
     "SELECT COUNT(*) AS n FROM orders WHERE shop_id = ? AND created_at >= datetime('now', '-1 hour')"
   ).bind(shop.id).first();
   if (recent && recent.n >= MAX_PER_HOUR) return out({ error: 'busy' }, 429);
+
+  // Demo shop: the order is checked and priced like a real one, then dropped. Nothing is
+  // stored and nothing is sent anywhere; the customer still sees the normal success screen.
+  if (shop.demo) return out({ ok: true, code: orderCode(), url: shopUrl(env, shop.slug) });
 
   const code = orderCode();
   const createdAt = new Date().toISOString();
