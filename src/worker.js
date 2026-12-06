@@ -10,6 +10,7 @@ import { handleOrder } from './orders.js';
 import { serveImage } from './images.js';
 import { renderLanding, renderNotFound } from './landing.js';
 import { renderShop } from './shop.js';
+import { renderCheckout } from './checkout.js';
 import { renderQrPage } from './qrpage.js';
 import qrJs from './qrcodejs.js';
 import { siteBase } from './telegram.js';
@@ -27,6 +28,12 @@ const SEC_BASE = {
 const CSP_PAGE = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 // Shop pages also load the Adsterra banner (free shops only). The ad host is allowed
 // here; frame-src https: because the ad iframe's own host can vary per creative.
+// The checkout page loads Turnstile but never the ad network: its policy does not
+// mention the ad host at all, so an ad script could not run there even by mistake.
+const CSP_CHECKOUT = CSP_PAGE
+  .replace("script-src 'self' 'unsafe-inline'", "script-src 'self' 'unsafe-inline' https://challenges.cloudflare.com")
+  .replace("connect-src 'self'", "connect-src 'self' https://challenges.cloudflare.com") + '; frame-src https://challenges.cloudflare.com';
+
 const CSP_TURNSTILE = CSP_PAGE
   .replace("script-src 'self' 'unsafe-inline'", "script-src 'self' 'unsafe-inline' https://challenges.cloudflare.com https://bauval.org")
   .replace("connect-src 'self'", "connect-src 'self' https://challenges.cloudflare.com https://bauval.org") + '; frame-src https://challenges.cloudflare.com https:';
@@ -44,8 +51,9 @@ function withSecurityHeaders(res, path) {
   for (const k in SEC_BASE) h.set(k, SEC_BASE[k]);
   const ct = h.get('content-type') || '';
   if (ct.startsWith('text/html')) {
+    const isCheckout = /^\/s\/[a-z0-9-]+\/checkout\/?$/.test(path);
     const needsTurnstile = path === '/contact' || path.startsWith('/s/') || path === '/demo';
-    h.set('content-security-policy', needsTurnstile ? CSP_TURNSTILE : CSP_PAGE);
+    h.set('content-security-policy', isCheckout ? CSP_CHECKOUT : (needsTurnstile ? CSP_TURNSTILE : CSP_PAGE));
     h.set('x-frame-options', 'DENY');
   }
   return new Response(res.body, { status: res.status, statusText: res.statusText, headers: h });
@@ -157,6 +165,13 @@ async function route(request, env, ctx) {
     const shop = await getShop(env.DB, qrMatch[1]);
     if (!shop) return new Response(renderNotFound(url.origin), { status: 404, headers: HTML });
     return new Response(renderQrPage(shop.shop, base + '/s/' + shop.shop.slug), { headers: { ...HTML, 'x-robots-tag': 'noindex' } });
+  }
+
+  const coMatch = path.match(/^\/s\/([a-z0-9-]+)\/checkout\/?$/);
+  if (coMatch) {
+    const data = await getShop(env.DB, coMatch[1]);
+    if (!data || !data.products.length) return new Response(renderNotFound(url.origin), { status: 404, headers: HTML });
+    return new Response(renderCheckout(data, url.origin, { sitekey: env.TURNSTILE_SITEKEY || '' }), { headers: HTML });
   }
 
   const shopMatch = path.match(/^\/s\/([a-z0-9-]+)\/?$/);

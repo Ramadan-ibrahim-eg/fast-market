@@ -1,4 +1,6 @@
-// The public store page: product list, cart, checkout form and order confirmation.
+// The public store page: product list and cart. The checkout itself is a separate
+// page (checkout.js) so the customer's details are never typed in a document that
+// also loads the ad script.
 // Everything is one HTML page with a small inline script; no framework, no build.
 import { formatPrice } from './price.js';
 import { socialMeta, creditLine } from './pages.js';
@@ -8,7 +10,15 @@ export function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
-const STYLE = `
+// Ad slot styles live here, not in STYLE: the checkout page shares STYLE and must not
+// carry a single line of ad code.
+const AD_CSS = `
+.adbox{display:flex;justify-content:center;align-items:center;min-height:60px;margin:6px 0 10px;overflow:hidden}
+.adbox iframe{max-width:100%;border:0}
+@media (max-width:700px){.adbox{min-height:50px}}
+`;
+
+export const STYLE = `
 :root{--bg:#f6f7f5;--card:#fff;--ink:#14231f;--muted:#6b7a75;--line:#e6eae7;--accent:#0f766e;--accent-soft:#e7f3f1;--warn:#b45309}
 *{box-sizing:border-box}
 html,body{margin:0;padding:0}
@@ -59,9 +69,6 @@ textarea{min-height:70px;resize:vertical}
 .done{text-align:center;padding:26px 8px}
 .done .tick{font-size:44px}
 .done h2{margin:6px 0 4px}
-.adbox{display:flex;justify-content:center;align-items:center;min-height:60px;margin:6px 0 10px;overflow:hidden}
-.adbox iframe{max-width:100%;border:0}
-@media (max-width:700px){.adbox{min-height:50px}}
 .done .code{display:inline-block;background:var(--accent-soft);color:var(--accent);font-weight:700;border-radius:10px;padding:6px 14px;margin:8px 0 12px;font-size:17px}
 footer.site{max-width:720px;margin:26px auto 0;padding:18px 14px 8px;text-align:center;color:var(--muted);font-size:12px}
 footer.site a{color:var(--muted);text-decoration:none;margin:0 6px}
@@ -82,7 +89,6 @@ function productRow(p, cur, demo) {
 export function renderShop({ shop, products }, origin, opts = {}) {
   const demo = !!opts.demo;
   const paid = !!shop.paid;   // paid shops: no ad slot, no credit line. Nothing else changes.
-  const sitekey = opts.sitekey || '';
   const cur = shop.currency || 'ج.م';
   const items = products.map(p => ({
     id: p.id,
@@ -116,7 +122,7 @@ export function renderShop({ shop, products }, origin, opts = {}) {
 ${demo ? '<meta name="robots" content="noindex">' : ''}
 ${socialMeta(origin, shop.name, desc, origin + '/s/' + shop.slug)}
 <script type="application/ld+json">${JSON.stringify(jsonLd).replace(/</g, '\\u003c')}</script>
-<style>${STYLE}</style>
+<style>${STYLE}${paid ? '' : AD_CSS}</style>
 </head>
 <body>
 <div class="wrap">
@@ -137,7 +143,7 @@ ${paid ? '' : adSlot(opts.adMobile, opts.adDesktop)}
 
 <script>
 (function(){
-  var SHOP = ${JSON.stringify({ slug: shop.slug, currency: cur, demo: demo, sitekey: sitekey }).replace(/</g, '\\u003c')};
+  var SHOP = ${JSON.stringify({ slug: shop.slug, currency: cur, demo: demo }).replace(/</g, '\\u003c')};
   var PRODUCTS = ${JSON.stringify(items).replace(/</g, '\\u003c')};
   var KEY = 'fm_cart_' + SHOP.slug;
   var cart = {};
@@ -181,87 +187,6 @@ ${paid ? '' : adSlot(opts.adMobile, opts.adDesktop)}
     sheet.className = 'sheet on';
   }
 
-  function drawCheckout(){
-    var ls = lines();
-    var html = '<h2>بيانات الطلب</h2>';
-    html += '<div class="sum"><span>' + ls.length + ' صنف</span><span>' + money(total()) + '</span></div>';
-    html += '<label for="fname">الاسم</label><input id="fname" autocomplete="name" maxlength="60" placeholder="اسمك">';
-    html += '<label for="fphone">رقم الهاتف</label><input id="fphone" inputmode="tel" autocomplete="tel" maxlength="20" placeholder="01xxxxxxxxx">';
-    html += '<label for="faddr">العنوان</label><textarea id="faddr" maxlength="300" placeholder="العنوان بالتفصيل، أو اكتب: استلام من المتجر"></textarea>';
-    html += '<label for="fnote">ملاحظات (اختياري)</label><input id="fnote" maxlength="200" placeholder="أي تفاصيل إضافية">';
-    if (!SHOP.demo && SHOP.sitekey) html += '<div id="ts" style="margin-top:14px"></div>';
-    html += '<p class="hint">بياناتك ترسل إلى المتجر فقط لإتمام الطلب.</p>';
-    html += '<p class="err" id="err"></p>';
-    html += '<button class="btn primary" type="button" id="send">إرسال الطلب</button>';
-    html += '<button class="btn ghost" type="button" id="back">رجوع إلى السلة</button>';
-    panel.innerHTML = html;
-    sheet.className = 'sheet on';
-    if (!SHOP.demo && SHOP.sitekey) renderTurnstile();
-  }
-
-  // The Turnstile script loads in the background; render as soon as it is ready.
-  function renderTurnstile(){
-    var el = document.getElementById('ts');
-    if (!el) return;
-    if (!window.turnstile) { setTimeout(renderTurnstile, 300); return; }
-    widget = window.turnstile.render(el, { sitekey: SHOP.sitekey, language: 'ar', theme: 'light' });
-  }
-
-  function fail(msg){
-    var e = document.getElementById('err');
-    if (e) { e.textContent = msg; e.className = 'err on'; }
-    sending = false;
-    var b = document.getElementById('send');
-    if (b) { b.disabled = false; b.textContent = 'إرسال الطلب'; }
-  }
-
-  function send(){
-    if (sending) return;
-    var name = (document.getElementById('fname').value || '').trim();
-    var phone = (document.getElementById('fphone').value || '').trim();
-    var addr = (document.getElementById('faddr').value || '').trim();
-    var note = (document.getElementById('fnote').value || '').trim();
-    if (name.length < 2) return fail('اكتب اسمك أولا.');
-    var digits = phone.replace(/[^0-9]/g, '');
-    if (digits.length < 7) return fail('رقم الهاتف غير صحيح.');
-    if (addr.length < 5) return fail('اكتب العنوان أو طريقة الاستلام.');
-    var token = '';
-    if (!SHOP.demo && SHOP.sitekey) {
-      token = (widget != null && window.turnstile) ? (window.turnstile.getResponse(widget) || '') : '';
-      if (!token) return fail('أكمل التحقق (أنا لست روبوتا) ثم أرسل.');
-    }
-    sending = true;
-    var b = document.getElementById('send');
-    b.disabled = true; b.textContent = 'جار الإرسال...';
-    var payload = {
-      slug: SHOP.slug, name: name, phone: phone, address: addr, note: note, token: token,
-      items: lines().map(function(l){ return { id: l.p.id, qty: l.q }; })
-    };
-    fetch('/api/order', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) })
-      .then(function(r){ return r.json().then(function(j){ return { ok: r.ok, j: j }; }); })
-      .then(function(res){
-        if (!res.ok || !res.j.ok) {
-          if (widget != null && window.turnstile) window.turnstile.reset(widget);
-          var m = res.j && res.j.error;
-          if (m === 'captcha') return fail('التحقق لم ينجح. أعد المحاولة.');
-          if (m === 'busy') return fail('المتجر يستقبل طلبات كثيرة الآن. حاول بعد قليل.');
-          if (m === 'closed') return fail('المتجر لا يستقبل طلبات الآن.');
-          return fail('لم يتم إرسال الطلب. حاول مرة أخرى.');
-        }
-        cart = {}; save(); drawBar();
-        var code = res.j.code;
-        panel.innerHTML = '<div class="done"><div class="tick">✅</div><h2>تم إرسال طلبك</h2>' +
-          '<div class="code">' + escHtml(code) + '</div>' +
-          '<p class="hint">وصل الطلب إلى المتجر، وسيتواصل معك لتأكيد التفاصيل.</p>' +
-          '<button class="btn primary" type="button" id="again">طلب جديد</button></div>';
-        sending = false;
-      })
-      .catch(function(){
-        if (widget != null && window.turnstile) window.turnstile.reset(widget);
-        fail('تعذر الاتصال. تحقق من الشبكة وحاول مرة أخرى.');
-      });
-  }
-
   function escHtml(s){ return String(s).replace(/[&<>"']/g, function(c){ return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]; }); }
 
   document.addEventListener('click', function(e){
@@ -276,7 +201,11 @@ ${paid ? '' : adSlot(opts.adMobile, opts.adDesktop)}
       save(); drawBar(); drawCart(); return;
     }
     if (t.closest && t.closest('#bar')) { drawCart(); return; }
-    if (t.id === 'toCheckout') { drawCheckout(); return; }
+    if (t.id === 'toCheckout') {
+      if (SHOP.demo) { panel.innerHTML = '<h2>متجر تجريبي</h2><p class="hint">هذا متجر للعرض فقط، والطلبات فيه لا ترسل إلى أحد.</p><button class="btn ghost" type="button" id="toClose">رجوع</button>'; return; }
+      location.href = '/s/' + encodeURIComponent(SHOP.slug) + '/checkout';
+      return;
+    }
     if (t.id === 'toClose') { close(); return; }
     if (t.id === 'back') { drawCart(); return; }
     if (t.id === 'send') { send(); return; }
@@ -287,7 +216,6 @@ ${paid ? '' : adSlot(opts.adMobile, opts.adDesktop)}
   drawBar();
 })();
 </script>
-${demo ? '' : '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit" async defer></script>'}
 </body>
 </html>`;
 }

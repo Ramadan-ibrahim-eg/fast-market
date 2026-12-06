@@ -50,7 +50,8 @@ A shop's page shows a small ad slot and a "created by Fast Market" line while th
 | --- | --- |
 | `src/worker.js` | Routes, security headers, edge cache, the demo page |
 | `src/db.js` | Reads for the public pages |
-| `src/shop.js` | The store page: product list, cart, checkout, order confirmation |
+| `src/shop.js` | The store page: product list and cart |
+| `src/checkout.js` | The checkout page: customer details, captcha, order confirmation. Separate document, no ad code |
 | `src/orders.js` | Order intake: prices recomputed from the database, captcha, Telegram delivery |
 | `src/bot.js` | The merchant bot: onboarding, products, orders, service-owner commands |
 | `src/telegram.js` | Telegram API helper |
