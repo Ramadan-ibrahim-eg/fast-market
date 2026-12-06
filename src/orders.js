@@ -10,6 +10,22 @@ const MAX_LINES = 40;
 const MAX_QTY = 99;
 const MAX_PER_HOUR = 40;
 
+// Orders are kept for one week only: long enough to settle a dispute between a customer
+// and the merchant, and nothing older is stored. Every delete is scoped by shop_id (or
+// is the same age rule for all shops), so no shop's recent rows are ever touched.
+export const RETENTION_SQL = "datetime(created_at) < datetime('now', '-7 days')";
+
+export async function trimOldOrders(db, shopId) {
+  try {
+    await db.prepare('DELETE FROM orders WHERE shop_id = ? AND ' + RETENTION_SQL).bind(shopId).run();
+  } catch (e) { /* a failed trim must never fail an order */ }
+}
+
+// Daily scheduled run: enforces the week for every shop, including shops that went quiet.
+export async function trimAllOrders(db) {
+  await db.prepare('DELETE FROM orders WHERE ' + RETENTION_SQL).run();
+}
+
 function out(obj, status) { return new Response(JSON.stringify(obj), { status: status || 200, headers: JSONH }); }
 function escHtml(s) {
   return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -100,6 +116,9 @@ export async function handleOrder(env, request) {
     'INSERT INTO orders (shop_id, code, customer_name, phone, address, note, items_json, total, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
   ).bind(shop.id, code, name, phone, address, note, itemsJson, total, 'new', createdAt).run();
   const orderId = ins.meta && ins.meta.last_row_id;
+
+  // Drop this shop's orders older than a week. Runs even if the Telegram message fails.
+  await trimOldOrders(env.DB, shop.id);
 
   const cur = shop.currency || 'ج.م';
   const text = [

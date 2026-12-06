@@ -26,3 +26,7 @@ BOT_USERNAME = "your_bot_username"
 TURNSTILE_SITEKEY = ""
 AD_MOBILE_KEY = ""
 AD_DESKTOP_KEY = ""
+
+# Daily: delete orders older than one week, for every shop.
+[triggers]
+crons = ["17 3 * * *"]

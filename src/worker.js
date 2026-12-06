@@ -1,17 +1,17 @@
 // Fast Market worker: public store pages, the order endpoint, the merchant bot
 // webhook, and the static pieces (logo, preview image, QR engine).
-import { getShop, publicShops, shopByOrdersToken, ordersFor } from './db.js';
+import { getShop, publicShops, shopByOrdersToken, allOrdersFor } from './db.js';
 import logoDataUri from './logo.js';
 import ogDataUri from './og.js';
 import { handleUpdate } from './bot.js';
 import { pageKnown, renderInfoPage } from './pages.js';
 import { handleContact } from './contact.js';
-import { handleOrder } from './orders.js';
+import { handleOrder, trimOldOrders, trimAllOrders } from './orders.js';
 import { serveImage } from './images.js';
 import { renderLanding, renderNotFound } from './landing.js';
 import { renderShop } from './shop.js';
 import { renderCheckout } from './checkout.js';
-import { renderOrdersPage } from './orderspage.js';
+import { renderOrdersPage, renderOrdersCsv } from './orderspage.js';
 import { renderQrPage } from './qrpage.js';
 import qrJs from './qrcodejs.js';
 import { siteBase } from './telegram.js';
@@ -94,6 +94,10 @@ export default {
       res = new Response('internal error', { status: 500, headers: { 'content-type': 'text/plain; charset=utf-8' } });
     }
     return withSecurityHeaders(res, path);
+  },
+  // Daily: delete every order older than a week, for all shops, even quiet ones.
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(trimAllOrders(env.DB));
   }
 };
 
@@ -179,13 +183,31 @@ async function route(request, env, ctx) {
     return new Response(renderQrPage(shop.shop, base + '/s/' + shop.shop.slug), { headers: { ...HTML, 'x-robots-tag': 'noindex' } });
   }
 
+  // The orders as a CSV file: same private token, same 404 for a wrong or replaced one.
+  const csvMatch = path.match(/^\/o\/([A-Za-z0-9_-]{20,64})\/orders\.csv$/);
+  if (csvMatch) {
+    const shop = await shopByOrdersToken(env.DB, csvMatch[1]);
+    if (!shop) return new Response(renderNotFound(url.origin), { status: 404, headers: HTML });
+    await trimOldOrders(env.DB, shop.id);
+    const csv = renderOrdersCsv(shop, await allOrdersFor(env.DB, shop.id));
+    const name = 'orders-' + shop.slug + '-' + new Date().toISOString().slice(0, 10) + '.csv';
+    return new Response(csv, { headers: {
+      'content-type': 'text/csv; charset=utf-8',
+      'content-disposition': 'attachment; filename="' + name + '"',
+      'cache-control': 'no-store',
+      'x-robots-tag': 'noindex, nofollow, noarchive',
+      'referrer-policy': 'no-referrer'
+    } });
+  }
+
   // The merchant's orders page: private link, never cached.
   const oMatch = path.match(/^\/o\/([A-Za-z0-9_-]{20,64})\/?$/);
   if (oMatch) {
     const shop = await shopByOrdersToken(env.DB, oMatch[1]);
     if (!shop) return new Response(renderNotFound(url.origin), { status: 404, headers: HTML });
-    const orders = await ordersFor(env.DB, shop.id, 50);
-    return new Response(renderOrdersPage(shop, orders), { headers: HTML });
+    await trimOldOrders(env.DB, shop.id);
+    const orders = await allOrdersFor(env.DB, shop.id);
+    return new Response(renderOrdersPage(shop, orders, { downloadHref: '/o/' + oMatch[1] + '/orders.csv' }), { headers: HTML });
   }
 
   const coMatch = path.match(/^\/s\/([a-z0-9-]+)\/checkout\/?$/);

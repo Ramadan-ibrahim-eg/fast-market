@@ -53,7 +53,7 @@ A shop's page shows a small ad slot and a "created by Fast Market" line while th
 | `src/shop.js` | The store page: product list and cart |
 | `src/checkout.js` | The checkout page: customer details, captcha, order confirmation. Separate document, no ad code |
 | `src/orders.js` | Order intake: prices recomputed from the database, captcha, Telegram delivery |
-| `src/orderspage.js` | The merchant's orders page, opened by a private link (`/o/<token>`), no script and no ad |
+| `src/orderspage.js` | The merchant's orders page and CSV export, opened by a private link (`/o/<token>`), no script and no ad. Orders older than 7 days are deleted (on each order, on page open, and by a daily cron) |
 | `src/bot.js` | The merchant bot: onboarding, products, orders, service-owner commands |
 | `src/telegram.js` | Telegram API helper |
 | `src/landing.js`, `src/pages.js` | Landing page and the service pages |

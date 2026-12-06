@@ -56,7 +56,15 @@ export async function shopByOrdersToken(db, token) {
 
 export async function ordersFor(db, shopId, limit) {
   const { results } = await db.prepare(
-    'SELECT code, customer_name, phone, address, note, items_json, total, status, created_at FROM orders WHERE shop_id = ? ORDER BY id DESC LIMIT ?'
+    'SELECT code, customer_name, phone, address, note, items_json, total, status, created_at FROM orders WHERE shop_id = ? AND datetime(created_at) >= datetime('now', '-7 days') ORDER BY id DESC LIMIT ?'
   ).bind(shopId, limit || 50).all();
+  return results;
+}
+
+// Every retained order of one shop (last 7 days), for the page and the CSV export.
+export async function allOrdersFor(db, shopId) {
+  const { results } = await db.prepare(
+    "SELECT code, customer_name, phone, address, note, items_json, total, status, created_at FROM orders WHERE shop_id = ? AND datetime(created_at) >= datetime('now', '-7 days') ORDER BY id DESC"
+  ).bind(shopId).all();
   return results;
 }

@@ -48,8 +48,9 @@ function card(order, cur) {
 </div>`;
 }
 
-export function renderOrdersPage(shop, orders) {
+export function renderOrdersPage(shop, orders, opts = {}) {
   const cur = shop.currency || 'ج.م';
+  const download = opts.downloadHref || '';
   const title = 'طلبات ' + shop.name;
   const body = orders.length
     ? orders.map(o => card(o, cur)).join('')
@@ -95,9 +96,39 @@ export function renderOrdersPage(shop, orders) {
     <a href="/s/${esc(shop.slug)}">→ المتجر</a>
     <h1>الطلبات</h1>
   </div>
-  <p class="sub">${esc(shop.name)} · ${orders.length} طلب · <a href="">تحديث</a></p>
+  <p class="sub">${esc(shop.name)} · ${orders.length} طلب · <a href="">تحديث</a>${download ? ' · <a href="' + esc(download) + '">⬇️ تنزيل جدول</a>' : ''} · آخر 7 أيام</p>
   ${body}
 </div>
 </body>
 </html>`;
+}
+
+// The same orders as a sheet for Excel. Only this shop's retained rows; built on the
+// server so the page itself stays free of script.
+function csvCell(v) {
+  let t = String(v == null ? '' : v);
+  // A cell starting with = + - @ (or tab/CR) would be read as a formula: keep it text.
+  if (/^[=+\-@\t\r]/.test(t)) t = "'" + t;
+  if (/[",\n\r]/.test(t)) t = '"' + t.replace(/"/g, '""') + '"';
+  return t;
+}
+// Phone as a text value so the leading zero survives. Digits, +, space and - only.
+function csvPhone(v) {
+  return '="' + String(v == null ? '' : v).replace(/[^0-9+\- ]/g, '') + '"';
+}
+function itemsText(order) {
+  let list = [];
+  try { list = JSON.parse(order.items_json || '[]'); } catch (e) { list = []; }
+  if (!Array.isArray(list)) return '';
+  return list.map(l => (l.qty || 0) + ' × ' + (l.name || '')).join(' | ');
+}
+export function renderOrdersCsv(shop, orders) {
+  const cur = shop.currency || 'ج.م';
+  const head = ['رقم الطلب', 'التاريخ', 'الحالة', 'الاسم', 'الهاتف', 'العنوان', 'ملاحظات', 'المنتجات', 'الإجمالي (' + cur + ')'];
+  const rows = [head.map(csvCell).join(',')];
+  for (const o of orders) {
+    rows.push([csvCell(o.code), csvCell(when(o.created_at)), csvCell(STATUS[o.status] || o.status || ''), csvCell(o.customer_name),
+      csvPhone(o.phone), csvCell(o.address || ''), csvCell(o.note || ''), csvCell(itemsText(o)), csvCell(formatPrice(o.total, cur))].join(','));
+  }
+  return '\ufeff' + rows.join('\r\n') + '\r\n';
 }

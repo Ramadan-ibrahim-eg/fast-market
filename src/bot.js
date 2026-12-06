@@ -5,6 +5,7 @@ import { cleanText } from './sanitize.js';
 import { parsePrice, formatPrice } from './price.js';
 import { aboutBotHtml, PAGE_LINKS } from './pages.js';
 import { ordersPageLink } from './db.js';
+import { trimOldOrders } from './orders.js';
 
 const OWNER_TG_URL = 'https://t.me/ramadan2ibrahim';
 const OWNER_WA_URL = 'https://wa.me/201550046769';
@@ -401,7 +402,8 @@ async function cmdOrders(env, chatId, userId) {
   if (!shop) return tg(env, 'sendMessage', { chat_id: chatId, text: 'أنشئ متجرك أولا بأمر /newshop.' });
   const link = await ordersPageLink(env.DB, shop, siteBase(env));
   const kb = { inline_keyboard: [[{ text: '🌐 صفحة الطلبات', url: link }]] };
-  const { results } = await env.DB.prepare('SELECT code, customer_name, phone, total, status, created_at FROM orders WHERE shop_id = ? ORDER BY id DESC LIMIT 10').bind(shop.id).all();
+  await trimOldOrders(env.DB, shop.id);
+  const { results } = await env.DB.prepare("SELECT code, customer_name, phone, total, status, created_at FROM orders WHERE shop_id = ? AND datetime(created_at) >= datetime('now', '-7 days') ORDER BY id DESC LIMIT 10").bind(shop.id).all();
   if (!results.length) return tg(env, 'sendMessage', { chat_id: chatId, text: 'لا توجد طلبات بعد.\n\nصفحة الطلبات جاهزة، وتفتح من الزر أدناه.', reply_markup: kb });
   const st = { new: 'جديد', done: 'تم التسليم', canceled: 'ملغي' };
   const lines = results.map(o => o.code + ' · ' + (st[o.status] || o.status) + ' · ' + o.customer_name + ' · ' + formatPrice(o.total, shop.currency));
