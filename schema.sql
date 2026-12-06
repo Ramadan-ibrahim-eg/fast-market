@@ -11,9 +11,12 @@ CREATE TABLE IF NOT EXISTS shops (
   telegram_user_id TEXT,
   listed INTEGER DEFAULT 1,
   paid INTEGER DEFAULT 0,
+  orders_token TEXT,
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS shops_tg ON shops (telegram_user_id);
+-- The private key in the merchant's orders link (see src/orderspage.js).
+CREATE UNIQUE INDEX IF NOT EXISTS shops_orders_token ON shops (orders_token);
 
 CREATE TABLE IF NOT EXISTS products (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

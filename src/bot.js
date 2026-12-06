@@ -4,6 +4,7 @@ import { tg, shopUrl, siteBase } from './telegram.js';
 import { cleanText } from './sanitize.js';
 import { parsePrice, formatPrice } from './price.js';
 import { aboutBotHtml, PAGE_LINKS } from './pages.js';
+import { ordersPageLink } from './db.js';
 
 const OWNER_TG_URL = 'https://t.me/ramadan2ibrahim';
 const OWNER_WA_URL = 'https://wa.me/201550046769';
@@ -115,6 +116,7 @@ export async function handleUpdate(env, update) {
   if (text === '/settings') return cmdSettings(env, chatId, userId);
   if (text === '/link' || text === '/qr') return cmdLink(env, chatId, userId);
   if (text === '/orders') return cmdOrders(env, chatId, userId);
+  if (text === '/orderslink') return cmdOrdersLink(env, chatId, userId);
   if (text === '/list') return cmdList(env, chatId, userId);
   if (text.startsWith('/del ')) return cmdDel(env, chatId, userId, text);
   if (text.startsWith('/unlist ')) return cmdListed(env, chatId, userId, text, 0);
@@ -156,7 +158,7 @@ async function welcome(env, chatId, userId) {
         '/paid slug: تفعيل اشتراك متجر (صفحته بدون إعلانات)',
         '/free slug: إلغاء الاشتراك (ترجع الإعلانات)',
         '',
-        'أوامر صاحب المتجر تعمل لحسابك أيضا: /newshop /add /products /settings /link /orders',
+        'أوامر صاحب المتجر تعمل لحسابك أيضا: /newshop /add /products /settings /link /orders /orderslink',
         '/help: عرض هذه القائمة في أي وقت'
       ].join('\n')
     });
@@ -177,6 +179,7 @@ async function welcome(env, chatId, userId) {
         '/settings: اسم المتجر ووصفه وشعاره ورقم واتساب',
         '/link: رابط المتجر ورمز QR',
         '/orders: آخر الطلبات',
+        '/orderslink: رابط صفحة الطلبات في المتصفح',
         '/help: هذه القائمة'
       ].join('\n'),
       reply_markup: { inline_keyboard: [
@@ -396,11 +399,26 @@ async function cmdLink(env, chatId, userId) {
 async function cmdOrders(env, chatId, userId) {
   const shop = await myShop(env, userId);
   if (!shop) return tg(env, 'sendMessage', { chat_id: chatId, text: 'أنشئ متجرك أولا بأمر /newshop.' });
+  const link = await ordersPageLink(env.DB, shop, siteBase(env));
+  const kb = { inline_keyboard: [[{ text: '🌐 صفحة الطلبات', url: link }]] };
   const { results } = await env.DB.prepare('SELECT code, customer_name, phone, total, status, created_at FROM orders WHERE shop_id = ? ORDER BY id DESC LIMIT 10').bind(shop.id).all();
-  if (!results.length) return tg(env, 'sendMessage', { chat_id: chatId, text: 'لا توجد طلبات بعد.' });
+  if (!results.length) return tg(env, 'sendMessage', { chat_id: chatId, text: 'لا توجد طلبات بعد.\n\nصفحة الطلبات جاهزة، وتفتح من الزر أدناه.', reply_markup: kb });
   const st = { new: 'جديد', done: 'تم التسليم', canceled: 'ملغي' };
   const lines = results.map(o => o.code + ' · ' + (st[o.status] || o.status) + ' · ' + o.customer_name + ' · ' + formatPrice(o.total, shop.currency));
-  return tg(env, 'sendMessage', { chat_id: chatId, text: '🧾 آخر الطلبات\n\n' + lines.join('\n') });
+  return tg(env, 'sendMessage', { chat_id: chatId, text: '🧾 آخر الطلبات\n\n' + lines.join('\n') + '\n\nكل الطلبات وتفاصيل الزبائن من صفحة الطلبات:', reply_markup: kb });
+}
+
+// The private link to the orders page. The link is the key to the shop's orders, so the
+// bot only sends it in the owner's own private chat and can replace it on demand.
+async function cmdOrdersLink(env, chatId, userId) {
+  const shop = await myShop(env, userId);
+  if (!shop) return tg(env, 'sendMessage', { chat_id: chatId, text: 'أنشئ متجرك أولا بأمر /newshop.' });
+  const link = await ordersPageLink(env.DB, shop, siteBase(env));
+  return tg(env, 'sendMessage', {
+    chat_id: chatId, parse_mode: 'HTML', disable_web_page_preview: true,
+    text: '🌐 صفحة الطلبات\n' + link + '\n\nتفتح من المتصفح وتقرأ منها كل الطلبات وتفاصيل الزبائن بدون تليجرام.\n\n⚠️ هذا الرابط مفتاح متجرك: من معه يرى الطلبات. لا ترسله لأحد، وإذا تسرب فاضغط الزر لصنع رابط جديد يوقف القديم.',
+    reply_markup: { inline_keyboard: [[{ text: '🔁 رابط جديد', callback_data: 'ol:rotate' }]] }
+  });
 }
 
 // ---------- owner commands ----------
@@ -519,6 +537,18 @@ async function handleCallback(env, cq) {
   const userId = String(cq.from.id);
   const data = cq.data || '';
 
+  if (data === 'ol:rotate') {
+    return edit(env, chatId, messageId, 'صنع رابط جديد يوقف الرابط القديم فورا، وأي أحد كان معه الرابط القديم لن يفتح الصفحة بعدها.', { inline_keyboard: [[{ text: 'نعم، رابط جديد', callback_data: 'ol:rotok' }, { text: 'إلغاء', callback_data: 'ol:cancel' }]] });
+  }
+  if (data === 'ol:rotok') {
+    const shop = await myShop(env, userId);
+    if (!shop) return;
+    await env.DB.prepare('UPDATE shops SET orders_token = NULL WHERE id = ?').bind(shop.id).run();
+    const fresh = await myShop(env, userId);
+    const link = await ordersPageLink(env.DB, fresh, siteBase(env));
+    return edit(env, chatId, messageId, '✅ رابط جديد:\n' + link + '\n\nالرابط القديم لم يعد يعمل.', null);
+  }
+  if (data === 'ol:cancel') return edit(env, chatId, messageId, 'تم الإلغاء. الرابط كما هو.');
   if (data === 'flow:cancel') {
     await clearState(env, userId);
     return edit(env, chatId, messageId, 'تم الإلغاء.');

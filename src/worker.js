@@ -1,6 +1,6 @@
 // Fast Market worker: public store pages, the order endpoint, the merchant bot
 // webhook, and the static pieces (logo, preview image, QR engine).
-import { getShop, publicShops } from './db.js';
+import { getShop, publicShops, shopByOrdersToken, ordersFor } from './db.js';
 import logoDataUri from './logo.js';
 import ogDataUri from './og.js';
 import { handleUpdate } from './bot.js';
@@ -11,6 +11,7 @@ import { serveImage } from './images.js';
 import { renderLanding, renderNotFound } from './landing.js';
 import { renderShop } from './shop.js';
 import { renderCheckout } from './checkout.js';
+import { renderOrdersPage } from './orderspage.js';
 import { renderQrPage } from './qrpage.js';
 import qrJs from './qrcodejs.js';
 import { siteBase } from './telegram.js';
@@ -34,6 +35,10 @@ const CSP_CHECKOUT = CSP_PAGE
   .replace("script-src 'self' 'unsafe-inline'", "script-src 'self' 'unsafe-inline' https://challenges.cloudflare.com")
   .replace("connect-src 'self'", "connect-src 'self' https://challenges.cloudflare.com") + '; frame-src https://challenges.cloudflare.com';
 
+// The merchant's orders page shows customer data and loads nothing at all: no script,
+// no frame, no image from another host.
+const CSP_ORDERS = "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
 const CSP_TURNSTILE = CSP_PAGE
   .replace("script-src 'self' 'unsafe-inline'", "script-src 'self' 'unsafe-inline' https://challenges.cloudflare.com https://bauval.org")
   .replace("connect-src 'self'", "connect-src 'self' https://challenges.cloudflare.com https://bauval.org") + '; frame-src https://challenges.cloudflare.com https:';
@@ -52,8 +57,15 @@ function withSecurityHeaders(res, path) {
   const ct = h.get('content-type') || '';
   if (ct.startsWith('text/html')) {
     const isCheckout = /^\/s\/[a-z0-9-]+\/checkout\/?$/.test(path);
+    const isOrders = /^\/o\/[A-Za-z0-9_-]+\/?$/.test(path);
     const needsTurnstile = path === '/contact' || path.startsWith('/s/') || path === '/demo';
-    h.set('content-security-policy', isCheckout ? CSP_CHECKOUT : (needsTurnstile ? CSP_TURNSTILE : CSP_PAGE));
+    h.set('content-security-policy', isOrders ? CSP_ORDERS : (isCheckout ? CSP_CHECKOUT : (needsTurnstile ? CSP_TURNSTILE : CSP_PAGE)));
+    if (isOrders) {
+      // Customer data: keep it out of caches, referrers and search engines.
+      h.set('referrer-policy', 'no-referrer');
+      h.set('cache-control', 'no-store');
+      h.set('x-robots-tag', 'noindex, nofollow, noarchive');
+    }
     h.set('x-frame-options', 'DENY');
   }
   return new Response(res.body, { status: res.status, statusText: res.statusText, headers: h });
@@ -165,6 +177,15 @@ async function route(request, env, ctx) {
     const shop = await getShop(env.DB, qrMatch[1]);
     if (!shop) return new Response(renderNotFound(url.origin), { status: 404, headers: HTML });
     return new Response(renderQrPage(shop.shop, base + '/s/' + shop.shop.slug), { headers: { ...HTML, 'x-robots-tag': 'noindex' } });
+  }
+
+  // The merchant's orders page: private link, never cached.
+  const oMatch = path.match(/^\/o\/([A-Za-z0-9_-]{20,64})\/?$/);
+  if (oMatch) {
+    const shop = await shopByOrdersToken(env.DB, oMatch[1]);
+    if (!shop) return new Response(renderNotFound(url.origin), { status: 404, headers: HTML });
+    const orders = await ordersFor(env.DB, shop.id, 50);
+    return new Response(renderOrdersPage(shop, orders), { headers: HTML });
   }
 
   const coMatch = path.match(/^\/s\/([a-z0-9-]+)\/checkout\/?$/);

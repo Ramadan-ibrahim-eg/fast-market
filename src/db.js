@@ -26,3 +26,37 @@ export async function publicShops(db, limit) {
   ).bind(limit || 60).all();
   return results.filter(r => r.items_count > 0);
 }
+
+// ---------- the merchant's private orders link ----------
+// Orders carry the customer's name, phone and address, so the orders page is opened
+// with a private link that only the shop owner has: 32 random bytes, base64url, in the
+// path. Anyone with the link can read the orders, so it is treated as a password: the
+// bot shows it to the owner only, and /newlink replaces it.
+export function newOrdersToken() {
+  const b = new Uint8Array(32);
+  crypto.getRandomValues(b);
+  let s = '';
+  for (let i = 0; i < b.length; i++) s += String.fromCharCode(b[i]);
+  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+export async function ordersPageLink(db, shop, base) {
+  let token = shop.orders_token;
+  if (!token) {
+    token = newOrdersToken();
+    await db.prepare('UPDATE shops SET orders_token = ? WHERE id = ?').bind(token, shop.id).run();
+  }
+  return base + '/o/' + token;
+}
+
+export async function shopByOrdersToken(db, token) {
+  if (!token || token.length < 20) return null;
+  return db.prepare('SELECT id, slug, name, currency, theme FROM shops WHERE orders_token = ?').bind(token).first();
+}
+
+export async function ordersFor(db, shopId, limit) {
+  const { results } = await db.prepare(
+    'SELECT code, customer_name, phone, address, note, items_json, total, status, created_at FROM orders WHERE shop_id = ? ORDER BY id DESC LIMIT ?'
+  ).bind(shopId, limit || 50).all();
+  return results;
+}
