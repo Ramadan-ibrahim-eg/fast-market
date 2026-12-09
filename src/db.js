@@ -8,7 +8,10 @@ export async function getShop(db, slug) {
   const { results } = await db.prepare(
     'SELECT id, name, price, image_file_id FROM products WHERE shop_id = ? AND active = 1 ORDER BY sort, id'
   ).bind(shop.id).all();
-  return { shop, products: results };
+  const { results: methods } = await db.prepare(
+    'SELECT id, name, fee FROM delivery_methods WHERE shop_id = ? AND active = 1 ORDER BY sort, id'
+  ).bind(shop.id).all();
+  return { shop, products: results, methods };
 }
 
 export async function getShopById(db, id) {

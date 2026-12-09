@@ -15,6 +15,7 @@ import { renderOrdersPage, renderOrdersCsv } from './orderspage.js';
 import { renderQrPage } from './qrpage.js';
 import qrJs from './qrcodejs.js';
 import { siteBase } from './telegram.js';
+import { flagsForPhones, dropExpiredFlags } from './flags.js';
 
 // Sitekey and ad unit keys are configuration, not code: set them as worker variables
 // (TURNSTILE_SITEKEY, AD_MOBILE_KEY, AD_DESKTOP_KEY). See README.
@@ -95,9 +96,11 @@ export default {
     }
     return withSecurityHeaders(res, path);
   },
-  // Daily: delete every order older than a week, for all shops, even quiet ones.
+  // Daily: delete every order older than a week, for all shops, even quiet ones, and
+  // drop the customer reports whose six months are over.
   async scheduled(event, env, ctx) {
     ctx.waitUntil(trimAllOrders(env.DB));
+    ctx.waitUntil(dropExpiredFlags(env.DB));
   }
 };
 
@@ -214,7 +217,8 @@ async function route(request, env, ctx) {
     if (!shop) return new Response(renderNotFound(url.origin), { status: 404, headers: HTML });
     await trimOldOrders(env.DB, shop.id);
     const orders = await allOrdersFor(env.DB, shop.id);
-    return new Response(renderOrdersPage(shop, orders, { downloadHref: '/o/' + oMatch[1] + '/orders.csv' }), { headers: HTML });
+    const flags = await flagsForPhones(env.DB, orders.map(o => o.phone));
+    return new Response(renderOrdersPage(shop, orders, { downloadHref: '/o/' + oMatch[1] + '/orders.csv', flags }), { headers: HTML });
   }
 
   const coMatch = path.match(/^\/s\/([a-z0-9-]+)\/checkout\/?$/);

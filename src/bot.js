@@ -6,6 +6,8 @@ import { parsePrice, formatPrice } from './price.js';
 import { aboutBotHtml, PAGE_LINKS } from './pages.js';
 import { ordersPageLink } from './db.js';
 import { trimOldOrders } from './orders.js';
+import { normPhone } from './phone.js';
+import { FLAG_REASONS, addFlag, clearFlagsElsewhere, flagsForPhone, flagLine } from './flags.js';
 
 const OWNER_TG_URL = 'https://t.me/ramadan2ibrahim';
 const OWNER_WA_URL = 'https://wa.me/201550046769';
@@ -118,6 +120,7 @@ export async function handleUpdate(env, update) {
   if (text === '/link' || text === '/qr') return cmdLink(env, chatId, userId);
   if (text === '/orders') return cmdOrders(env, chatId, userId);
   if (text === '/orderslink') return cmdOrdersLink(env, chatId, userId);
+  if (text === '/delivery') return cmdDelivery(env, chatId, userId);
   if (text === '/list') return cmdList(env, chatId, userId);
   if (text.startsWith('/del ')) return cmdDel(env, chatId, userId, text);
   if (text.startsWith('/unlist ')) return cmdListed(env, chatId, userId, text, 0);
@@ -181,6 +184,8 @@ async function welcome(env, chatId, userId) {
         '/link: رابط المتجر ورمز QR',
         '/orders: آخر الطلبات',
         '/orderslink: رابط صفحة الطلبات في المتصفح',
+        '/delivery: طرق التسليم وأجرتها',
+        '⚠️ البلاغ عن عميل: زرار تحت رسالة الطلب',
         '/help: هذه القائمة'
       ].join('\n'),
       reply_markup: { inline_keyboard: [
@@ -495,6 +500,29 @@ async function handleStep(env, chatId, userId, text, st, msg) {
     await clearState(env, userId);
     return tg(env, 'sendMessage', { chat_id: chatId, text: '✅ تم تحديث السعر إلى ' + formatPrice(p.value, shop.currency) });
   }
+  if (st.step === 'dm_name') {
+    const name = String(text).trim().slice(0, 40);
+    if (name.length < 2) return tg(env, 'sendMessage', { chat_id: chatId, text: 'اكتب اسما أوضح (حرفين على الأقل).' });
+    await setState(env, userId, 'dm_fee', { shop_id: st.data.shop_id, name: name });
+    return tg(env, 'sendMessage', { chat_id: chatId, text: 'اكتب أجرة «' + name + '» بالجنيه. اكتب 0 لو مجاني:' });
+  }
+  if (st.step === 'dm_fee') {
+    const fee = parseFee(text);
+    if (fee === null) return tg(env, 'sendMessage', { chat_id: chatId, text: 'اكتب رقما بالأرقام، مثل 25 أو 0.' });
+    await clearState(env, userId);
+    await env.DB.prepare('INSERT INTO delivery_methods (shop_id, name, fee, created_at) VALUES (?, ?, ?, ?)').bind(st.data.shop_id, st.data.name, fee, new Date().toISOString()).run();
+    return cmdDelivery(env, chatId, userId);
+  }
+  if (st.step === 'dm_edit') {
+    const parts = String(text).split('|').map(x => x.trim());
+    const name = (parts[0] || '').slice(0, 40);
+    const fee = parseFee(parts[1] || '');
+    if (name.length < 2 || fee === null) return tg(env, 'sendMessage', { chat_id: chatId, text: 'اكتبها كده: الاسم | الأجرة، مثل:\nتوصيل داخل المدينة | 25' });
+    await clearState(env, userId);
+    await env.DB.prepare('UPDATE delivery_methods SET name = ?, fee = ? WHERE id = ? AND shop_id = ?').bind(name, fee, st.data.id, st.data.shop_id).run();
+    return cmdDelivery(env, chatId, userId);
+  }
+
   if (st.step === 'set_field') {
     const shop = await myShop(env, userId);
     const v = cleanText(text, st.data.field === 'tagline' ? 120 : 60);
@@ -617,11 +645,70 @@ async function handleCallback(env, cq) {
     return edit(env, chatId, messageId, ask);
   }
 
+  if (data.startsWith('dm:')) {
+    const shop = await myShop(env, userId);
+    if (!shop) return;
+    const [, act, idRaw] = data.split(':');
+    const id = Number(idRaw);
+    if (act === 'add') {
+      await setState(env, userId, 'dm_name', { shop_id: shop.id });
+      return edit(env, chatId, messageId, 'اكتب اسم طريقة التسليم، مثل: توصيل داخل المدينة');
+    }
+    if (act === 'd') {
+      await env.DB.prepare('DELETE FROM delivery_methods WHERE id = ? AND shop_id = ?').bind(id, shop.id).run();
+      return cmdDelivery(env, chatId, userId, messageId);
+    }
+    if (act === 'e') {
+      const m = await env.DB.prepare('SELECT id, name, fee FROM delivery_methods WHERE id = ? AND shop_id = ?').bind(id, shop.id).first();
+      if (!m) return cmdDelivery(env, chatId, userId, messageId);
+      await setState(env, userId, 'dm_edit', { shop_id: shop.id, id: m.id });
+      return edit(env, chatId, messageId, '✏️ ' + m.name + ' — ' + feeText(m.fee, shop.currency) + '\n\nاكتب الاسم والأجرة في سطر واحد، مثل:\nتوصيل داخل المدينة | 25\n(0 يعني مجاني)');
+    }
+  }
+
+  // A merchant reports a customer of a real order. The report never blocks anything and
+  // the customer never sees it: it only warns other merchants who get an order from the
+  // same number, and it is cleared when the customer finishes an order elsewhere.
+  if (data.startsWith('f:')) {
+    const shop = await myShop(env, userId);
+    if (!shop) return;
+    const [, idRaw, reason] = data.split(':');
+    const id = Number(idRaw);
+    const order = await env.DB.prepare('SELECT id, code, phone, status FROM orders WHERE id = ? AND shop_id = ?').bind(id, shop.id).first();
+    if (!order) return;
+    if (order.status === 'canceled') {
+      return tg(env, 'sendMessage', { chat_id: chatId, text: 'الطلب ' + order.code + ' ملغي، فمينفعش يتسجل عليه بلاغ.', disable_web_page_preview: true });
+    }
+    const phone = normPhone(order.phone);
+    if (!reason) {
+      const rows = Object.keys(FLAG_REASONS).map(k => [{ text: FLAG_REASONS[k], callback_data: 'f:' + id + ':' + k }]);
+      return tg(env, 'sendMessage', {
+        chat_id: chatId,
+        text: '⚠️ بلاغ عن عميل الطلب ' + order.code + '\n\nاختار السبب. البلاغ بيظهر لأصحاب المتاجر التانية اللي بيوصلها طلب من نفس الرقم، ومش بيوقف أي طلب، والزبون مش بيشوفه.',
+        reply_markup: { inline_keyboard: rows },
+        disable_web_page_preview: true
+      });
+    }
+    if (reason === 'back') return edit(env, chatId, messageId, 'تم الإلغاء. الطلب زي ما هو.', { inline_keyboard: [] });
+    const r = await addFlag(env.DB, { shopId: shop.id, orderId: id, phone, reason });
+    if (!r.ok) {
+      const msg = r.why === 'exists'
+        ? 'سجلت بلاغ قبل كده على نفس الرقم، ومينفعش أكتر من بلاغ من نفس المتجر.'
+        : 'مش عارف أسجل البلاغ. جرب تاني.';
+      return edit(env, chatId, messageId, msg, { inline_keyboard: [] });
+    }
+    const flag = await flagsForPhone(env.DB, phone);
+    return edit(env, chatId, messageId,
+      '✅ تم تسجيل بلاغ على العميل (' + FLAG_REASONS[reason] + ') للطلب ' + order.code + '.\n\n' + flagLine(flag) +
+      '\n\nالعلامة بتظهر لأصحاب المتاجر التانية اللي بيوصلها طلب من نفس الرقم، وبتتشال لما العميل يخلص طلب عند متجر تاني أو بعد 6 شهور.',
+      { inline_keyboard: [] });
+  }
+
   if (data.startsWith('o:')) {
     const [, idRaw, action] = data.split(':');
     const id = Number(idRaw);
     const shop = await myShop(env, userId);
-    const order = shop && await env.DB.prepare('SELECT id, code, status FROM orders WHERE id = ? AND shop_id = ?').bind(id, shop.id).first();
+    const order = shop && await env.DB.prepare('SELECT id, code, status, phone FROM orders WHERE id = ? AND shop_id = ?').bind(id, shop.id).first();
     if (!order) return;
     // The customer cancelled this order from the shop page: it stays cancelled, and the
     // owner is told why instead of the button quietly marking it delivered.
@@ -637,6 +724,9 @@ async function handleCallback(env, cq) {
     if (action === 'done' || action === 'cancel') {
       const status = action === 'done' ? 'done' : 'canceled';
       await env.DB.prepare('UPDATE orders SET status = ? WHERE id = ?').bind(status, id).run();
+      // The customer did his part here, so the reports other shops made about him are
+      // answered and go away. This shop's own report stays.
+      if (action === 'done') await clearFlagsElsewhere(env.DB, normPhone(order.phone), shop.id);
       const label = status === 'done' ? '✅ تم التسليم' : '❌ ملغي';
       const body = (cq.message.text || '').split('\n\n—')[0];
       return edit(env, chatId, messageId, body + '\n\n— ' + label, null);
@@ -653,6 +743,50 @@ async function handleCallback(env, cq) {
     await env.DB.prepare('DELETE FROM shops WHERE id = ?').bind(id).run();
     return edit(env, chatId, messageId, '🗑 تم حذف متجر ' + shop.name + ' وكل بياناته.');
   }
+}
+
+// ---------- delivery methods ----------
+// The ways a shop delivers, each with a fee (0 = free). A shop with no methods keeps the
+// plain order page it always had, so nothing changes for it.
+function feeText(fee, cur) {
+  const f = Number(fee) || 0;
+  return f > 0 ? (Math.round(f * 100) / 100) + ' ' + (cur || 'ج.م') : 'مجاني';
+}
+
+// Arabic-Indic digits typed on an Arabic keyboard are still digits.
+function latinDigits(s) {
+  return String(s || '').replace(/[\u0660-\u0669\u06F0-\u06F9]/g, c => String(c.charCodeAt(0) & 15));
+}
+
+function parseFee(text) {
+  const t = latinDigits(text).replace(/[^0-9.]/g, '');
+  if (!t) return null;
+  const n = Number(t);
+  if (!isFinite(n) || n < 0 || n > 100000) return null;
+  return Math.round(n * 100) / 100;
+}
+
+async function cmdDelivery(env, chatId, userId, messageId) {
+  const shop = await myShop(env, userId);
+  if (!shop) return tg(env, 'sendMessage', { chat_id: chatId, text: 'اعمل متجرك أولا بالأمر /newshop.' });
+  const { results } = await env.DB.prepare('SELECT id, name, fee FROM delivery_methods WHERE shop_id = ? AND active = 1 ORDER BY sort, id').bind(shop.id).all();
+  const cur = shop.currency || 'ج.م';
+  let text = '🚚 طرق التسليم\n\n';
+  if (!results.length) {
+    text += 'لسه مفيش طرق. من غير طرق، صفحة الطلب بتفضل زي ما هي بخانة العنوان الحر.\n\n';
+  } else {
+    text += 'العميل بيختار واحدة منها في صفحة الطلب، وأجرتها بتتضاف على إجمالي المنتجات:\n\n';
+    results.forEach(m => { text += '• ' + m.name + ' — ' + feeText(m.fee, cur) + '\n'; });
+    text += '\n';
+  }
+  const rows = results.map(m => ([
+    { text: '✏️ ' + m.name, callback_data: 'dm:e:' + m.id },
+    { text: '🗑', callback_data: 'dm:d:' + m.id }
+  ]));
+  rows.push([{ text: '➕ إضافة طريقة', callback_data: 'dm:add' }]);
+  const kb = { inline_keyboard: rows };
+  if (messageId) return edit(env, chatId, messageId, text, kb);
+  return tg(env, 'sendMessage', { chat_id: chatId, text: text, reply_markup: kb, disable_web_page_preview: true });
 }
 
 function edit(env, chatId, messageId, text, markup) {

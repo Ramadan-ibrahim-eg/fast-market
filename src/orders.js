@@ -4,6 +4,8 @@
 import { tg, shopUrl } from './telegram.js';
 import { cleanText } from './sanitize.js';
 import { formatPrice } from './price.js';
+import { normPhone } from './phone.js';
+import { flagsForPhone, flagLine } from './flags.js';
 
 const JSONH = { 'content-type': 'application/json; charset=utf-8' };
 const MAX_LINES = 40;
@@ -97,7 +99,7 @@ export async function handleOrder(env, request) {
 
   const slug = cleanText(typeof b.slug === 'string' ? b.slug : '', 60);
   const name = cleanText(typeof b.name === 'string' ? b.name : '', 60);
-  const phone = cleanText(typeof b.phone === 'string' ? b.phone : '', 24);
+  const phone = normPhone(cleanText(typeof b.phone === 'string' ? b.phone : '', 24));
   const address = cleanText(typeof b.address === 'string' ? b.address : '', 300);
   const note = cleanText(typeof b.note === 'string' ? b.note : '', 200);
   const token = typeof b.token === 'string' ? b.token.slice(0, 2048) : '';
@@ -141,19 +143,36 @@ export async function handleOrder(env, request) {
   // stored and nothing is sent anywhere; the customer still sees the normal success screen.
   if (shop.demo) return out({ ok: true, code: orderNumber(1), url: shopUrl(env, shop.slug) });
 
+  // Delivery: the customer picks one of the shop's methods. The fee is read here from
+  // the database, never from the browser, and added to the total. A shop with no methods
+  // takes orders exactly as before.
+  const methodId = Number(b.method) || 0;
+  const active = await env.DB.prepare('SELECT COUNT(*) AS n FROM delivery_methods WHERE shop_id = ? AND active = 1').bind(shop.id).first();
+  const hasMethods = !!(active && active.n);
+  let delivery = null;
+  if (methodId) {
+    delivery = await env.DB.prepare('SELECT name, fee FROM delivery_methods WHERE id = ? AND shop_id = ? AND active = 1').bind(methodId, shop.id).first();
+    if (!delivery) return out({ error: 'invalid' }, 400);
+  } else if (hasMethods) return out({ error: 'invalid' }, 400);
+  const fee = delivery ? Math.round(Number(delivery.fee || 0) * 100) / 100 : 0;
+  total = Math.round((total + fee) * 100) / 100;
+
   const code = await nextOrderNumber(env.DB, shop.id);
   const cancelToken = newCancelToken();
   const createdAt = new Date().toISOString();
   const itemsJson = JSON.stringify(lines);
   const ins = await env.DB.prepare(
-    'INSERT INTO orders (shop_id, code, customer_name, phone, address, note, items_json, total, status, created_at, cancel_token) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
-  ).bind(shop.id, code, name, phone, address, note, itemsJson, total, 'new', createdAt, cancelToken).run();
+    'INSERT INTO orders (shop_id, code, customer_name, phone, address, note, items_json, total, status, created_at, cancel_token, delivery_name, delivery_fee) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+  ).bind(shop.id, code, name, phone, address, note, itemsJson, total, 'new', createdAt, cancelToken, delivery ? delivery.name : null, fee).run();
   const orderId = ins.meta && ins.meta.last_row_id;
 
   // Drop this shop's orders older than a week. Runs even if the Telegram message fails.
   await trimOldOrders(env.DB, shop.id);
 
   const cur = shop.currency || 'ج.م';
+  // A warning from other merchants about this number, if any. It never blocks the order
+  // and the customer never sees it; it only tells the owner who is on the other side.
+  const flagRow = flagLine(await flagsForPhone(env.DB, phone));
   const text = [
     '🛒 <b>طلب جديد</b> ' + code,
     '',
@@ -161,7 +180,9 @@ export async function handleOrder(env, request) {
     '',
     '👤 الاسم: ' + escHtml(name),
     '📱 الهاتف: ' + escHtml(phone),
+    flagRow || null,
     '📍 العنوان: ' + escHtml(address),
+    delivery ? '🚚 التوصيل: ' + escHtml(delivery.name) + (fee ? ' — ' + formatPrice(fee, cur) : ' — مجاني') : null,
     note ? '📝 ملاحظات: ' + escHtml(note) : null,
     '',
     '<b>الطلب:</b>',
@@ -180,6 +201,8 @@ export async function handleOrder(env, request) {
       reply_markup: { inline_keyboard: [[
         { text: '✅ تم التسليم', callback_data: 'o:' + orderId + ':done' },
         { text: '❌ إلغاء', callback_data: 'o:' + orderId + ':cancel' }
+      ], [
+        { text: '⚠️ الإبلاغ عن العميل', callback_data: 'f:' + orderId }
       ]] }
     });
     sent = !!(r && r.ok);
@@ -190,7 +213,7 @@ export async function handleOrder(env, request) {
     // customer it did not go through rather than claiming success.
     return out({ error: 'send_failed' }, 502);
   }
-  return out({ ok: true, code: code, token: cancelToken, url: shopUrl(env, shop.slug) });
+  return out({ ok: true, code: code, token: cancelToken, total: total, delivery: delivery ? delivery.name : '', fee: fee, url: shopUrl(env, shop.slug) });
 }
 
 // The customer cancels his own order from the shop page. The order number alone is not

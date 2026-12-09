@@ -4,6 +4,7 @@
 // indexed, and it loads no script and no ad of any kind.
 import { esc, STYLE } from './shop.js';
 import { formatPrice } from './price.js';
+import { flagLine } from './flags.js';
 
 const STATUS = { new: 'جديد', done: 'تم التسليم', canceled: 'ملغي' };
 
@@ -30,9 +31,10 @@ function items(order, cur) {
   return list.map(l => '<div class="oi"><span>' + esc(l.qty) + ' × ' + esc(l.name) + '</span><span>' + esc(formatPrice((l.price || 0) * (l.qty || 0), cur)) + '</span></div>').join('');
 }
 
-function card(order, cur) {
+function card(order, cur, flag) {
   const st = STATUS[order.status] || order.status || '';
   const cls = order.status === 'done' ? 'done' : (order.status === 'canceled' ? 'canceled' : 'new');
+  const mark = flagLine(flag);
   return `<div class="ord">
   <div class="ord-h">
     <span class="code">${esc(order.code)}</span>
@@ -41,6 +43,7 @@ function card(order, cur) {
   </div>
   <div class="row"><span class="k">الاسم</span><span class="v">${esc(order.customer_name)}</span></div>
   <div class="row"><span class="k">الهاتف</span><span class="v"><a href="tel:${esc(order.phone)}">${esc(order.phone)}</a></span></div>
+  ${mark ? '<div class="row"><span class="k">تنبيه</span><span class="v warn">' + esc(mark) + '</span></div>' : ''}
   <div class="row"><span class="k">العنوان</span><span class="v">${esc(order.address)}</span></div>
   ${order.note ? '<div class="row"><span class="k">ملاحظات</span><span class="v">' + esc(order.note) + '</span></div>' : ''}
   <div class="items">${items(order, cur)}</div>
@@ -52,8 +55,9 @@ export function renderOrdersPage(shop, orders, opts = {}) {
   const cur = shop.currency || 'ج.م';
   const download = opts.downloadHref || '';
   const title = 'طلبات ' + shop.name;
+  const flags = opts.flags || new Map();
   const body = orders.length
-    ? orders.map(o => card(o, cur)).join('')
+    ? orders.map(o => card(o, cur, flags.get(o.phone))).join('')
     : '<div class="empty">لا توجد طلبات بعد.</div>';
 
   return `<!doctype html>
@@ -84,6 +88,7 @@ export function renderOrdersPage(shop, orders, opts = {}) {
 .row .k{color:var(--muted);min-width:64px}
 .row .v{flex:1 1 auto;word-break:break-word}
 .row .v a{color:var(--accent);text-decoration:none}
+.row .v.warn{color:#b45309;font-weight:600}
 .items{margin-top:8px;padding-top:8px;border-top:1px solid var(--line);font-size:14px}
 .oi{display:flex;justify-content:space-between;gap:10px;padding:3px 0}
 .total{display:flex;justify-content:space-between;gap:10px;margin-top:8px;padding-top:8px;border-top:1px solid var(--line);font-weight:700}

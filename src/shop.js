@@ -265,7 +265,8 @@ ${paid ? '' : adSlot(opts.adMobile, opts.adDesktop)}
       var st = o.status === 'canceled' ? 'ملغي' : (o.status === 'done' ? 'تم التسليم' : 'جديد');
       var cls = o.status === 'canceled' ? ' canceled' : (o.status === 'done' ? ' done' : '');
       html += '<div class="mo"><div class="grow"><span class="num">' + escHtml(o.code) + '</span>' +
-        '<span class="st' + cls + '">' + st + '</span><div class="when">' + escHtml(whenText(o.at)) + '</div></div>' +
+        '<span class="st' + cls + '">' + st + '</span><div class="when">' + escHtml(whenText(o.at)) +
+        (o.total ? ' · ' + escHtml(money(Number(o.total))) : '') + (o.delivery ? ' · ' + escHtml(o.delivery) : '') + '</div></div>' +
         (o.status === 'new' ? '<button type="button" data-cancel="' + i + '">إلغاء الطلب</button>' : '') + '</div>';
     });
     list.innerHTML = html;

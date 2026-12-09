@@ -45,9 +45,41 @@ CREATE TABLE IF NOT EXISTS orders (
   status TEXT DEFAULT 'new',
   created_at TEXT NOT NULL,
   -- The secret handed to the customer's browser so he can cancel this order himself.
-  cancel_token TEXT
+  cancel_token TEXT,
+  -- The delivery method as it was when the order was placed, and its fee.
+  delivery_name TEXT,
+  delivery_fee REAL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS orders_shop ON orders (shop_id, created_at);
+
+-- Delivery methods a shop offers: a name and a fee (0 = free). A shop with none keeps
+-- the plain page it had before.
+CREATE TABLE IF NOT EXISTS delivery_methods (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  shop_id INTEGER NOT NULL,
+  name TEXT NOT NULL,
+  fee REAL NOT NULL DEFAULT 0,
+  active INTEGER DEFAULT 1,
+  sort INTEGER DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS delivery_shop ON delivery_methods (shop_id, active, sort);
+
+-- Reports a merchant sends from the bot about a customer of a real order. Never shown to
+-- the customer and never a block: it warns other merchants who get an order from the same
+-- number, and it expires after six months (see src/flags.js).
+CREATE TABLE IF NOT EXISTS customer_flags (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  phone TEXT NOT NULL,
+  reported_by_shop_id INTEGER NOT NULL,
+  order_id INTEGER NOT NULL,
+  reason TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS flags_phone ON customer_flags (phone, expires_at);
+-- One report per shop per number.
+CREATE UNIQUE INDEX IF NOT EXISTS flags_once_per_shop ON customer_flags (reported_by_shop_id, phone);
 
 CREATE TABLE IF NOT EXISTS link_tokens (
   token TEXT PRIMARY KEY,

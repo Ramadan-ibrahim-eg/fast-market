@@ -5,7 +5,8 @@
 import { esc, STYLE } from './shop.js';
 import { socialMeta, creditLine } from './pages.js';
 
-export function renderCheckout({ shop, products }, origin, opts = {}) {
+export function renderCheckout({ shop, products, methods }, origin, opts = {}) {
+  const dms = Array.isArray(methods) ? methods : [];
   const cur = shop.currency || 'ج.م';
   const paid = !!shop.paid;
   const sitekey = opts.sitekey || '';
@@ -24,6 +25,11 @@ export function renderCheckout({ shop, products }, origin, opts = {}) {
 <meta name="theme-color" content="${esc(shop.theme || '#0f766e')}">
 ${socialMeta(origin, shop.name, desc, origin + '/s/' + shop.slug)}
 <style>${STYLE}
+.dm{display:flex;align-items:center;gap:10px;padding:11px 0;border-bottom:1px solid var(--line);font-size:15px;cursor:pointer}
+.dm:last-child{border-bottom:0}
+.dm input{width:auto;margin:0;accent-color:var(--accent)}
+.dm .dmn{flex:1 1 auto;font-weight:600}
+.dm .dmf{color:var(--accent);font-weight:700}
 .co-head{display:flex;align-items:center;gap:10px;padding:14px 0 6px}
 .co-head a{color:var(--accent);text-decoration:none;font-size:14px;font-weight:600}
 .co-head h1{margin:0;font-size:18px;flex:1 1 auto;text-align:center;padding-inline-end:60px}
@@ -42,6 +48,10 @@ ${socialMeta(origin, shop.name, desc, origin + '/s/' + shop.slug)}
   </div>
 
   <div class="card" id="summary"></div>
+  ${dms.length ? '<div class="card" id="delivery"><h2>طريقة التسليم</h2>' + dms.map((m, i) =>
+    '<label class="dm"><input type="radio" name="dm" value="' + m.id + '" data-fee="' + (Number(m.fee) || 0) + '" data-name="' + esc(m.name) + '"' + (i === 0 ? ' checked' : '') + '>' +
+    '<span class="dmn">' + esc(m.name) + '</span><span class="dmf">' + (Number(m.fee) > 0 ? esc((Math.round(Number(m.fee) * 100) / 100) + ' ' + cur) : 'مجاني') + '</span></label>'
+  ).join('') + '</div>' : ''}
 
   <div class="card">
     <h2>بيانات الطلب</h2>
@@ -79,6 +89,9 @@ ${socialMeta(origin, shop.name, desc, origin + '/s/' + shop.slug)}
   function escHtml(s){ return String(s).replace(/[&<>"']/g, function(c){ return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]; }); }
 
   var summary = document.getElementById('summary');
+  var HAS_DM = ${dms.length ? 'true' : 'false'};
+  function dmSel(){ return document.querySelector('input[name="dm"]:checked'); }
+  function feeNow(){ var el = dmSel(); return el ? (Number(el.getAttribute('data-fee')) || 0) : 0; }
   function drawSummary(){
     var ls = lines();
     if (!ls.length) {
@@ -91,7 +104,15 @@ ${socialMeta(origin, shop.name, desc, origin + '/s/' + shop.slug)}
     ls.forEach(function(l){
       html += '<div class="line"><span>' + escHtml(l.p.name) + ' <span class="q">× ' + l.q + '</span></span><span>' + money(l.p.price * l.q) + '</span></div>';
     });
-    html += '<div class="sum"><span>الإجمالي</span><span>' + money(total()) + '</span></div>';
+    if (HAS_DM) {
+      var sel = dmSel();
+      var nm = sel ? sel.getAttribute('data-name') : '';
+      var f = feeNow();
+      html += '<div class="line"><span>التوصيل' + (nm ? ' · ' + escHtml(nm) : '') + '</span><span>' + (f > 0 ? money(f) : 'مجاني') + '</span></div>';
+      html += '<div class="sum"><span>الإجمالي شامل التوصيل</span><span>' + money(total() + f) + '</span></div>';
+    } else {
+      html += '<div class="sum"><span>الإجمالي</span><span>' + money(total()) + '</span></div>';
+    }
     summary.innerHTML = html;
     return true;
   }
@@ -131,6 +152,7 @@ ${socialMeta(origin, shop.name, desc, origin + '/s/' + shop.slug)}
     b.disabled = true; b.textContent = 'جار الإرسال...';
     var payload = {
       slug: SHOP.slug, name: name, phone: phone, address: addr, note: note, token: token,
+      method: (function(){ var el = dmSel(); return el ? Number(el.value) : 0; })(),
       items: lines().map(function(l){ return { id: l.p.id, qty: l.q }; })
     };
     fetch('/api/order', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) })
@@ -153,7 +175,7 @@ ${socialMeta(origin, shop.name, desc, origin + '/s/' + shop.slug)}
             var okey = 'fm_orders_' + SHOP.slug;
             var mine = JSON.parse(localStorage.getItem(okey) || '[]');
             if (!Array.isArray(mine)) mine = [];
-            mine.unshift({ code: code, token: res.j.token, at: new Date().toISOString(), status: 'new' });
+            mine.unshift({ code: code, token: res.j.token, at: new Date().toISOString(), status: 'new', total: res.j.total || 0, delivery: res.j.delivery || '' });
             localStorage.setItem(okey, JSON.stringify(mine.slice(0, 20)));
           }
         } catch (e) {}
@@ -174,6 +196,10 @@ ${socialMeta(origin, shop.name, desc, origin + '/s/' + shop.slug)}
     var t = e.target;
     if (!t || !t.getAttribute) return;
     if (t.id === 'send') { send(); return; }
+  });
+
+  document.addEventListener('change', function(e){
+    if (e && e.target && e.target.name === 'dm') drawSummary();
   });
 
   if (drawSummary()) renderTurnstile();
