@@ -44,6 +44,14 @@ const CSP_TURNSTILE = CSP_PAGE
   .replace("script-src 'self' 'unsafe-inline'", "script-src 'self' 'unsafe-inline' https://challenges.cloudflare.com https://bauval.org")
   .replace("connect-src 'self'", "connect-src 'self' https://challenges.cloudflare.com https://bauval.org") + '; frame-src https://challenges.cloudflare.com https:';
 
+// The shop page also carries the Adsterra banner. The ad script can drop its creative
+// straight into the page as an image, so the ad hosts are allowed for images here, on
+// the shop page only. Every other page keeps img-src 'self' data:.
+const CSP_SHOP = CSP_TURNSTILE.replace(
+  "img-src 'self' data:",
+  "img-src 'self' data: https://bauval.org https://www.highperformanceformat.com"
+);
+
 // Constant-time comparison for the webhook secret.
 function sameSecret(a, b) {
   if (a.length !== b.length) return false;
@@ -60,7 +68,8 @@ function withSecurityHeaders(res, path) {
     const isCheckout = /^\/s\/[a-z0-9-]+\/checkout\/?$/.test(path);
     const isOrders = /^\/o\/[A-Za-z0-9_-]+\/?$/.test(path);
     const needsTurnstile = path === '/contact' || path.startsWith('/s/') || path === '/demo';
-    h.set('content-security-policy', isOrders ? CSP_ORDERS : (isCheckout ? CSP_CHECKOUT : (needsTurnstile ? CSP_TURNSTILE : CSP_PAGE)));
+    const isShopPage = /^\/s\/[a-z0-9-]+\/?$/.test(path);
+    h.set('content-security-policy', isOrders ? CSP_ORDERS : (isCheckout ? CSP_CHECKOUT : (isShopPage ? CSP_SHOP : (needsTurnstile ? CSP_TURNSTILE : CSP_PAGE))));
     if (isOrders) {
       // Customer data: keep it out of caches, referrers and search engines.
       h.set('referrer-policy', 'no-referrer');
