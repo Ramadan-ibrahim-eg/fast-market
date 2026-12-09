@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS shops (
   listed INTEGER DEFAULT 1,
   demo INTEGER DEFAULT 0,
   paid INTEGER DEFAULT 0,
+  order_no INTEGER DEFAULT 0,
   orders_token TEXT,
   created_at TEXT NOT NULL
 );
@@ -42,7 +43,9 @@ CREATE TABLE IF NOT EXISTS orders (
   items_json TEXT NOT NULL,
   total REAL NOT NULL,
   status TEXT DEFAULT 'new',
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  -- The secret handed to the customer's browser so he can cancel this order himself.
+  cancel_token TEXT
 );
 CREATE INDEX IF NOT EXISTS orders_shop ON orders (shop_id, created_at);
 

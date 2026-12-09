@@ -113,6 +113,10 @@ function csvCell(v) {
   return t;
 }
 // Phone as a text value so the leading zero survives. Digits, +, space and - only.
+// Order number as text, so the leading zeros are still there in Excel.
+function csvCode(v) {
+  return '="' + String(v == null ? '' : v).replace(/[^0-9]/g, '') + '"';
+}
 function csvPhone(v) {
   return '="' + String(v == null ? '' : v).replace(/[^0-9+\- ]/g, '') + '"';
 }
@@ -127,7 +131,7 @@ export function renderOrdersCsv(shop, orders) {
   const head = ['رقم الطلب', 'التاريخ', 'الحالة', 'الاسم', 'الهاتف', 'العنوان', 'ملاحظات', 'المنتجات', 'الإجمالي (' + cur + ')'];
   const rows = [head.map(csvCell).join(',')];
   for (const o of orders) {
-    rows.push([csvCell(o.code), csvCell(when(o.created_at)), csvCell(STATUS[o.status] || o.status || ''), csvCell(o.customer_name),
+    rows.push([csvCode(o.code), csvCell(when(o.created_at)), csvCell(STATUS[o.status] || o.status || ''), csvCell(o.customer_name),
       csvPhone(o.phone), csvCell(o.address || ''), csvCell(o.note || ''), csvCell(itemsText(o)), csvCell(formatPrice(o.total, cur))].join(','));
   }
   return '\ufeff' + rows.join('\r\n') + '\r\n';

@@ -73,6 +73,19 @@ textarea{min-height:70px;resize:vertical}
 footer.site{max-width:720px;margin:26px auto 0;padding:18px 14px 8px;text-align:center;color:var(--muted);font-size:12px}
 footer.site a{color:var(--muted);text-decoration:none;margin:0 6px}
 footer.site .credit{display:block;margin-top:8px}
+.myorders{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:12px 14px;margin:6px 0 16px}
+.myorders h2{margin:0 0 4px;font-size:15px}
+.myorders .notice{background:var(--accent-soft);color:var(--accent);border-radius:10px;padding:8px 10px;font-size:13px;margin:8px 0}
+.mo{display:flex;align-items:center;gap:10px;padding:9px 0;border-bottom:1px solid var(--line)}
+.mo:last-child{border-bottom:0}
+.mo .grow{flex:1 1 auto;min-width:0}
+.mo .num{font-weight:700;font-size:15px;letter-spacing:1px}
+.mo .st{font-size:12px;border-radius:999px;padding:2px 8px;margin-inline-start:6px;background:var(--accent-soft);color:var(--accent);font-weight:700}
+.mo .st.canceled{background:#f3f4f6;color:#6b7280}
+.mo .st.done{background:#ecfdf5;color:#047857}
+.mo .when{color:var(--muted);font-size:12px;margin-top:2px}
+.mo button{border:1px solid #fca5a5;color:#b91c1c;background:#fff;border-radius:10px;padding:7px 10px;font-size:13px;font-weight:700;cursor:pointer;font-family:inherit;flex:0 0 auto}
+.mo button:disabled{opacity:.6}
 #adslot{max-width:720px;margin:0 auto}
 @media(min-width:640px){.list{display:grid;grid-template-columns:1fr 1fr}}
 `;
@@ -129,6 +142,10 @@ ${socialMeta(origin, shop.name, desc, origin + '/s/' + shop.slug)}
   <header class="shop">${logo}<div><h1>${esc(shop.name)}</h1>${shop.tagline ? '<p class="tag">' + esc(shop.tagline) + '</p>' : ''}</div></header>
   ${demo ? '<div class="demo-note">هذا متجر تجريبي للعرض فقط. الطلبات فيه لا ترسل إلى أحد.</div>' : ''}
   <div class="list" id="list">${products.length ? products.map(p => productRow(p, cur, demo)).join('') : '<div class="empty">لا توجد منتجات معروضة بعد.</div>'}</div>
+  <div class="myorders" id="myOrders" hidden>
+    <h2>طلباتي في المتجر ده</h2>
+    <div id="myList"></div>
+  </div>
 </div>
 
 <div class="bar" id="bar"><div class="inner"><span id="barText">عرض السلة</span><span class="total" id="barTotal"></span></div></div>
@@ -209,11 +226,85 @@ ${paid ? '' : adSlot(opts.adMobile, opts.adDesktop)}
     if (t.id === 'toClose') { close(); return; }
     if (t.id === 'back') { drawCart(); return; }
     if (t.id === 'send') { send(); return; }
+    var ci = t.getAttribute('data-cancel');
+    if (ci !== null && ci !== undefined && ci !== '') { cancelOrder(Number(ci)); return; }
     if (t.id === 'again') { close(); return; }
     if (t.id === 'sheet') { close(); return; }
   });
 
+  // ---------- this device's orders in this shop ----------
+  // Kept in the customer's own browser, under this shop's slug only: no account, no
+  // login, and orders from another shop or another device never mix in.
+  var OKEY = 'fm_orders_' + SHOP.slug;
+  var notice = '';
+  function myOrders(){
+    var a = [];
+    try { a = JSON.parse(localStorage.getItem(OKEY) || '[]') || []; } catch (e) { a = []; }
+    if (!Array.isArray(a)) a = [];
+    var cut = Date.now() - 8 * 86400000;
+    return a.filter(function(o){ return o && o.code && o.token && (!o.at || new Date(o.at).getTime() > cut); });
+  }
+  function saveOrders(a){ try { localStorage.setItem(OKEY, JSON.stringify(a.slice(0, 20))); } catch (e) {} }
+  function whenText(iso){
+    var d = new Date(iso);
+    if (!d || isNaN(d.getTime())) return '';
+    try {
+      return d.toLocaleDateString('ar-EG', { day: 'numeric', month: 'long' }) + ' · ' +
+        d.toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' });
+    } catch (e) { return ''; }
+  }
+  function drawOrders(){
+    var box = document.getElementById('myOrders');
+    var list = document.getElementById('myList');
+    if (!box || !list) return;
+    var a = myOrders();
+    if (!a.length) { box.hidden = true; list.innerHTML = ''; return; }
+    box.hidden = false;
+    var html = notice ? '<div class="notice">' + escHtml(notice) + '</div>' : '';
+    a.forEach(function(o, i){
+      var st = o.status === 'canceled' ? 'ملغي' : (o.status === 'done' ? 'تم التسليم' : 'جديد');
+      var cls = o.status === 'canceled' ? ' canceled' : (o.status === 'done' ? ' done' : '');
+      html += '<div class="mo"><div class="grow"><span class="num">' + escHtml(o.code) + '</span>' +
+        '<span class="st' + cls + '">' + st + '</span><div class="when">' + escHtml(whenText(o.at)) + '</div></div>' +
+        (o.status === 'new' ? '<button type="button" data-cancel="' + i + '">إلغاء الطلب</button>' : '') + '</div>';
+    });
+    list.innerHTML = html;
+  }
+  function cancelOrder(i){
+    var a = myOrders();
+    var o = a[i];
+    if (!o) return;
+    var btn = document.querySelector('[data-cancel="' + i + '"]');
+    if (btn) { btn.disabled = true; btn.textContent = 'جار الإلغاء...'; }
+    fetch('/api/order/cancel', { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ slug: SHOP.slug, code: o.code, token: o.token }) })
+      .then(function(r){ return r.json().then(function(j){ return { ok: r.ok, j: j }; }); })
+      .then(function(res){
+        var j = res.j || {};
+        if (res.ok && j.ok) {
+          if (j.status === 'canceled') { o.status = 'canceled'; notice = 'تم إبلاغ المتجر بإلغاء الطلب'; }
+        } else if (j.error === 'delivered') {
+          o.status = 'done';
+          notice = 'الطلب وصل للمتجر واتعامل معاه، فمينفعش يتلغي من هنا. كلم المتجر.';
+        } else if (j.error === 'invalid') {
+          a = a.filter(function(x){ return x.code !== o.code; });
+          notice = 'الطلب مش موجود عند المتجر خلاص (الطلبات بتتشال بعد أسبوع)، فشلناه من القائمة.';
+        } else {
+          if (btn) { btn.disabled = false; btn.textContent = 'إلغاء الطلب'; }
+          notice = 'مش عارفين نلغي دلوقتي. جرب تاني بعد شوية.';
+        }
+        saveOrders(a);
+        drawOrders();
+      })
+      .catch(function(){
+        if (btn) { btn.disabled = false; btn.textContent = 'إلغاء الطلب'; }
+        notice = 'تعذر الاتصال. جرب تاني.';
+        drawOrders();
+      });
+  }
+
   drawBar();
+  drawOrders();
 })();
 </script>
 </body>

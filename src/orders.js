@@ -46,13 +46,39 @@ async function turnstileOk(env, token, ip) {
   } catch (e) { return false; }
 }
 
-// Short human-readable order code, no characters that are easy to confuse.
-function orderCode() {
-  const A = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
-  const b = crypto.getRandomValues(new Uint8Array(4));
+// The order number the customer reads out and the merchant looks for: six digits,
+// counting up from 000001 inside each shop, so nobody has to spell out letters.
+function orderNumber(n) {
+  return String(n).padStart(6, '0');
+}
+
+// Takes the shop's next number in one atomic step, so two orders arriving at the same
+// moment can never end up with the same number.
+async function nextOrderNumber(db, shopId) {
+  const row = await db.prepare(
+    'UPDATE shops SET order_no = COALESCE(order_no, 0) + 1 WHERE id = ? RETURNING order_no'
+  ).bind(shopId).first();
+  if (!row || !row.order_no) throw new Error('no order number');
+  return orderNumber(row.order_no);
+}
+
+// A secret that goes with the order number to the customer's own browser. It is the
+// only way to cancel that order later, so a number alone never gives anyone control of
+// someone else's order.
+function newCancelToken() {
+  const b = new Uint8Array(24);
+  crypto.getRandomValues(b);
   let s = '';
-  for (let i = 0; i < b.length; i++) s += A[b[i] % A.length];
-  return '#' + s;
+  for (let i = 0; i < b.length; i++) s += String.fromCharCode(b[i]);
+  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+// Same check as the webhook secret: compare in full, never stop at the first difference.
+function sameToken(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
+  let d = 0;
+  for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return d === 0;
 }
 
 export async function handleOrder(env, request) {
@@ -113,14 +139,15 @@ export async function handleOrder(env, request) {
 
   // Demo shop: the order is checked and priced like a real one, then dropped. Nothing is
   // stored and nothing is sent anywhere; the customer still sees the normal success screen.
-  if (shop.demo) return out({ ok: true, code: orderCode(), url: shopUrl(env, shop.slug) });
+  if (shop.demo) return out({ ok: true, code: orderNumber(1), url: shopUrl(env, shop.slug) });
 
-  const code = orderCode();
+  const code = await nextOrderNumber(env.DB, shop.id);
+  const cancelToken = newCancelToken();
   const createdAt = new Date().toISOString();
   const itemsJson = JSON.stringify(lines);
   const ins = await env.DB.prepare(
-    'INSERT INTO orders (shop_id, code, customer_name, phone, address, note, items_json, total, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
-  ).bind(shop.id, code, name, phone, address, note, itemsJson, total, 'new', createdAt).run();
+    'INSERT INTO orders (shop_id, code, customer_name, phone, address, note, items_json, total, status, created_at, cancel_token) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+  ).bind(shop.id, code, name, phone, address, note, itemsJson, total, 'new', createdAt, cancelToken).run();
   const orderId = ins.meta && ins.meta.last_row_id;
 
   // Drop this shop's orders older than a week. Runs even if the Telegram message fails.
@@ -163,5 +190,74 @@ export async function handleOrder(env, request) {
     // customer it did not go through rather than claiming success.
     return out({ error: 'send_failed' }, 502);
   }
-  return out({ ok: true, code: code, url: shopUrl(env, shop.slug) });
+  return out({ ok: true, code: code, token: cancelToken, url: shopUrl(env, shop.slug) });
+}
+
+// The customer cancels his own order from the shop page. The order number alone is not
+// enough: the request must carry the secret that was handed to that customer's browser
+// when the order was placed. A wrong or missing secret gets the same plain answer as a
+// number that does not exist, so nothing about other people's orders can be learned.
+export async function handleCancelOrder(env, request) {
+  const origin = new URL(request.url).origin;
+  const o = request.headers.get('origin');
+  if (o && o !== origin) return out({ error: 'forbidden' }, 403);
+  if (!(request.headers.get('content-type') || '').startsWith('application/json')) return out({ error: 'bad_request' }, 400);
+  let raw;
+  try { raw = await request.text(); } catch (e) { return out({ error: 'bad_request' }, 400); }
+  if (raw.length > 2048) return out({ error: 'too_long' }, 413);
+  let b;
+  try { b = JSON.parse(raw); } catch (e) { return out({ error: 'bad_request' }, 400); }
+  if (!b || typeof b !== 'object') return out({ error: 'bad_request' }, 400);
+
+  const slug = cleanText(typeof b.slug === 'string' ? b.slug : '', 60);
+  const code = cleanText(typeof b.code === 'string' ? b.code : '', 12);
+  const token = typeof b.token === 'string' ? b.token.slice(0, 120) : '';
+  if (!/^[a-z0-9-]{2,60}$/.test(slug) || !/^[0-9]{6,9}$/.test(code) || token.length < 20) return out({ error: 'invalid' }, 400);
+
+  const row = await env.DB.prepare(
+    'SELECT o.id, o.status, o.cancel_token, o.customer_name, o.phone, s.name AS shop_name, s.telegram_user_id, s.demo' +
+    ' FROM orders o JOIN shops s ON s.id = o.shop_id WHERE s.slug = ? AND o.code = ?'
+  ).bind(slug, code).first();
+  if (!row || !row.cancel_token || !sameToken(row.cancel_token, token)) return out({ error: 'invalid' }, 400);
+
+  if (row.status === 'canceled') return out({ ok: true, status: 'canceled' });
+  if (row.status !== 'new') return out({ error: 'delivered' }, 409);
+
+  // Mark it canceled first, in one conditional statement: two taps at the same moment
+  // cannot both get through and send the owner two messages.
+  const upd = await env.DB.prepare("UPDATE orders SET status = 'canceled' WHERE id = ? AND status = 'new'").bind(row.id).run();
+  if (!upd.meta || !upd.meta.changes) {
+    const now = await env.DB.prepare('SELECT status FROM orders WHERE id = ?').bind(row.id).first();
+    if (now && now.status === 'canceled') return out({ ok: true, status: 'canceled' });
+    return out({ error: 'delivered' }, 409);
+  }
+
+  // Tell the owner, with the order number and the customer's name. If Telegram refuses
+  // the message, put the order back as it was: the customer is told it did not go
+  // through rather than being told the shop was informed when it was not.
+  let sent = false;
+  try {
+    const r = await tg(env, 'sendMessage', {
+      chat_id: String(row.telegram_user_id),
+      text: [
+        '❌ <b>إلغاء طلب</b> ' + code,
+        '',
+        '🏪 ' + escHtml(row.shop_name),
+        '',
+        '👤 الاسم: ' + escHtml(row.customer_name),
+        '📱 الهاتف: ' + escHtml(row.phone),
+        '',
+        'العميل لغى الطلب من صفحة المتجر.'
+      ].join('\n'),
+      parse_mode: 'HTML',
+      disable_web_page_preview: true
+    });
+    sent = !!(r && r.ok);
+  } catch (e) { sent = false; }
+
+  if (!sent) {
+    await env.DB.prepare("UPDATE orders SET status = 'new' WHERE id = ? AND status = 'canceled'").bind(row.id).run();
+    return out({ error: 'send_failed' }, 502);
+  }
+  return out({ ok: true, status: 'canceled' });
 }

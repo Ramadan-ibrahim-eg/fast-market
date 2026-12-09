@@ -623,6 +623,17 @@ async function handleCallback(env, cq) {
     const shop = await myShop(env, userId);
     const order = shop && await env.DB.prepare('SELECT id, code, status FROM orders WHERE id = ? AND shop_id = ?').bind(id, shop.id).first();
     if (!order) return;
+    // The customer cancelled this order from the shop page: it stays cancelled, and the
+    // owner is told why instead of the button quietly marking it delivered.
+    if (order.status === 'canceled' && action === 'done') {
+      await tg(env, 'sendMessage', {
+        chat_id: chatId,
+        text: '❌ الطلب ' + order.code + ' ملغي من العميل قبل كده، فمينفعش يتعلم «تم التسليم». سايبه ملغي.',
+        disable_web_page_preview: true
+      });
+      const kept = (cq.message.text || '').split('\n\n—')[0];
+      return edit(env, chatId, messageId, kept + '\n\n— ❌ ملغي (من العميل)', null);
+    }
     if (action === 'done' || action === 'cancel') {
       const status = action === 'done' ? 'done' : 'canceled';
       await env.DB.prepare('UPDATE orders SET status = ? WHERE id = ?').bind(status, id).run();

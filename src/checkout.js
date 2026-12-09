@@ -146,9 +146,20 @@ ${socialMeta(origin, shop.name, desc, origin + '/s/' + shop.slug)}
         }
         cart = {}; save();
         var code = res.j.code;
+        // Keep the number and its secret in this browser, so the customer can find the
+        // order on the shop page later and cancel it.
+        try {
+          if (res.j.token) {
+            var okey = 'fm_orders_' + SHOP.slug;
+            var mine = JSON.parse(localStorage.getItem(okey) || '[]');
+            if (!Array.isArray(mine)) mine = [];
+            mine.unshift({ code: code, token: res.j.token, at: new Date().toISOString(), status: 'new' });
+            localStorage.setItem(okey, JSON.stringify(mine.slice(0, 20)));
+          }
+        } catch (e) {}
         summary.innerHTML = '';
         document.body.querySelector('.card:last-of-type').innerHTML = '<div class="done"><div class="tick">✅</div>' +
-          '<h2>تم إرسال طلبك</h2><div class="code">' + escHtml(code) + '</div>' +
+          '<h2>تم إرسال طلبك</h2><div class="code">رقم الطلب: ' + escHtml(code) + '</div>' +
           '<p class="hint">وصل الطلب إلى المتجر، وسيتواصل معك لتأكيد التفاصيل.</p>' +
           '<a class="btn primary" href="/s/' + encodeURIComponent(SHOP.slug) + '" style="text-align:center;text-decoration:none">طلب جديد</a></div>';
         sending = false;

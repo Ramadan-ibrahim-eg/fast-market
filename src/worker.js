@@ -6,7 +6,7 @@ import ogDataUri from './og.js';
 import { handleUpdate } from './bot.js';
 import { pageKnown, renderInfoPage } from './pages.js';
 import { handleContact } from './contact.js';
-import { handleOrder, trimOldOrders, trimAllOrders } from './orders.js';
+import { handleOrder, handleCancelOrder, trimOldOrders, trimAllOrders } from './orders.js';
 import { serveImage } from './images.js';
 import { renderLanding, renderNotFound } from './landing.js';
 import { renderShop } from './shop.js';
@@ -118,6 +118,13 @@ async function route(request, env, ctx) {
 
   if (path === '/api/order' && request.method === 'POST') {
     const r = await handleOrder(env, request);
+    r.headers.set('x-robots-tag', 'noindex');
+    r.headers.set('cache-control', 'no-store');
+    return r;
+  }
+
+  if (path === '/api/order/cancel' && request.method === 'POST') {
+    const r = await handleCancelOrder(env, request);
     r.headers.set('x-robots-tag', 'noindex');
     r.headers.set('cache-control', 'no-store');
     return r;
